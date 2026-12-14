@@ -117,7 +117,7 @@ export function analyse(text) {
       const data = AI_WORDS.get(word);
       const start = match.index;
       const end = start + match[0].length;
-      const suggestion = data.alternatives[Math.floor(Math.random() * data.alternatives.length)];
+      const suggestion = data.alternatives[patternIdCounter % data.alternatives.length];
       addPattern('vocabulary', data.severity, start, end, match[0], `Overused AI word: ${word}`, suggestion, suggestion);
     }
   }
@@ -138,6 +138,7 @@ export function analyse(text) {
 
   // Sentence-level scanning
   sentences.forEach((sentenceObj) => {
+    const leadingWsLen = sentenceObj.text.length - sentenceObj.text.trimStart().length;
     const sText = sentenceObj.text.trim();
     if (!sText) return;
     
@@ -145,15 +146,13 @@ export function analyse(text) {
     const firstWordMatch = sText.match(/^[A-Za-z]+/);
     if (firstWordMatch) {
       const firstWord = firstWordMatch[0];
-      sentenceStarts.push({ word: firstWord.toLowerCase(), start: sentenceObj.start, end: sentenceObj.end });
+      const firstWordStart = sentenceObj.start + leadingWsLen;
+      sentenceStarts.push({ word: firstWord.toLowerCase(), rawWord: firstWord, start: firstWordStart, end: firstWordStart + firstWord.length });
       
       // 3. Transition Density Check
       if (TRANSITION_WORDS.has(firstWord) || TRANSITION_WORDS.has(firstWord.charAt(0).toUpperCase() + firstWord.slice(1).toLowerCase())) {
         totalTransitions++;
-        const sIndex = text.indexOf(firstWord, sentenceObj.start);
-        if (sIndex !== -1) {
-          addPattern('flow', 3, sIndex, sIndex + firstWord.length, firstWord, `Overused AI transition`, 'Try restructuring or omitting');
-        }
+        addPattern('flow', 3, firstWordStart, firstWordStart + firstWord.length, firstWord, `Overused AI transition`, 'Try restructuring or omitting');
       }
     }
 
@@ -163,7 +162,7 @@ export function analyse(text) {
       let fsMatch;
       while ((fsMatch = regex.exec(sText)) !== null) {
         if (fsMatch.index === 0) { // Should be at the start
-          const globalStart = sentenceObj.start + sText.indexOf(fsMatch[0]);
+          const globalStart = sentenceObj.start + leadingWsLen + fsMatch.index;
           addPattern('structure', fs.severity, globalStart, globalStart + fsMatch[0].length, fsMatch[0], `Redundant filler starter`, 'Remove completely', '');
         }
       }
@@ -171,13 +170,8 @@ export function analyse(text) {
 
     // 9. Passive Voice Detection
     const passiveRegex = /\b(is|are|was|were|been|being)\s+([a-zA-Z]+(?:ed|en|t))\b/gi;
-    let pvMatch;
-    while ((pvMatch = passiveRegex.exec(sText)) !== null) {
+    while (passiveRegex.exec(sText) !== null) {
       passiveCount++;
-      // We don't flag every single one immediately unless we cross a threshold, but the requirement says 
-      // "If passive voice exceeds 30%, flag examples." We'll just flag them with a special tag and filter later or flag directly.
-      // Let's flag directly for simplicity but with low severity, or only if overall is high.
-      const gStart = sentenceObj.start + sText.indexOf(pvMatch[0]); // Rough estimate, may need more exact matching
     }
   });
 
@@ -206,10 +200,7 @@ export function analyse(text) {
   });
   sentenceStarts.forEach(s => {
     if (starterCounts[s.word] >= 3) {
-      // Flag
-      const globalStart = s.start + text.substring(s.start).indexOf(s.word); // exact offset
-      // only add if not overlapping
-      addPattern('structure', 4, globalStart, globalStart + s.word.length, s.word, `Repetitive sentence starter (${s.word} used ${starterCounts[s.word]} times)`, 'Vary the starting word');
+      addPattern('structure', 4, s.start, s.end, s.rawWord, `Repetitive sentence starter (${s.rawWord} used ${starterCounts[s.word]} times)`, 'Vary the starting word');
     }
   });
 
@@ -234,7 +225,7 @@ export function analyse(text) {
   const dashMatches = text.match(/—|--/g);
   const wordCount = getWordCount(text);
   if (dashMatches && dashMatches.length > 0) {
-    const ratio = dashMatches.length / (wordCount / 500);
+    const ratio = wordCount > 0 ? dashMatches.length / (wordCount / 500) : dashMatches.length * 500;
     if (ratio > 2) {
       addPattern('structure', 3, 0, 0, '', `Overuse of em-dashes (${dashMatches.length} found)`, 'Reduce dash usage');
     }

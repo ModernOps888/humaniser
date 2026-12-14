@@ -1,29 +1,13 @@
 /**
- * Workbench engine v2.5 — vanilla-JS port of the live Humaniser v2.5 workbench
+ * Workbench engine v2.6 — vanilla-JS port of the live Humaniser v2.6 workbench
  * (https://infinitytechstack.uk/humaniser, Next.js source src/app/humaniser/page.tsx).
  *
- * Ported functions (same algorithm, same stage order, same data tables):
- *   protectBlocks / restoreBlocks, buildPhraseRegex, matchCase, pickUniqueAlternative,
- *   fixEnglishArticlesAndGrammar, applyEnglishDialect, isAbbreviationBoundary,
- *   splitSentencesSafely, capitalizeSentenceStartsSafely, conjugateParticipleToPresent3rd,
- *   conjugateParticipleToInfinitive, transformHumaniser, analyzeAIProbabilities,
- *   highlightChangedTerms, computeWordLevelDiff, analyzeSentenceHeatmap,
- *   computeReadabilityAndDetectors.
- *
- * Deliberate deviations / safeguards covered by tests/regression.mjs:
- *   1. Stage 3 / Stage 7 templates containing `$1`/`$3` back-references are expanded
- *      explicitly (expandTemplate) inside replacer functions so literal "$3" never leaks.
- *   2. restoreBlocks restores in reverse index order using a replacer function callback
- *      so code or LaTeX containing `$&`, `$$`, `$1`, `$'` is restored byte-identical.
- *   3. a/an healer: "URL", "URI", "UUID" take "a" ("an URL" -> "a URL"), vowel-sound
- *      acronyms after "a" are corrected ("a LLM" -> "an LLM"), "an" + numeral is left
- *      alone ("an 8-hour shift", "an 11-step plan"), and "euphoria" is handled cleanly.
- *   4. Stage 7 sentence splitter only capitalises the next word when the connector ends
- *      with a full stop.
- *   5. analyzeAIProbabilities looks words up with Object.prototype.hasOwnProperty.call,
- *      so words such as "constructor" or "toString" never resolve to Object.prototype.
- *   6. CLAUSE_EM_DASH_REGEX uses horizontal whitespace ([ \t]) so poetic verse stanzas
- *      or bullet lines ending in an em-dash never lose their \n line breaks.
+ * Synced features:
+ *   - 603 AI words, 211 multi-word phrases (incl. Late-2026 cliché phrases), 153 academic overrides,
+ *     110 methodology terms, 19-group contextual collocation shield, non-English sentence shield,
+ *     HTML/JSX/XML & CLI/path shield, POS-slot & neighbor-collision guards, UK/US auto-dialect
+ *     preservation, bounded Myers linear-space word diff (fixes single-paragraph recursion crash),
+ *     5-detector bypass radar (GPTZero, Turnitin AI, Originality.ai, Pangram Labs, Copyleaks).
  */
 
 import {
@@ -120,17 +104,40 @@ export const PRESETS = [
   },
 ];
 
-// ── Punctuation-safe phrase regex builder (handles trailing commas/colons where \b fails) ──
+// ── Punctuation-safe phrase regex builder (handles trailing commas/colons & "it's"/"it is") ──
 export function buildPhraseRegex(phrase, flags = 'gi') {
   const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const startsWithWord = /^\w/.test(phrase);
   const endsWithWord = /\w$/.test(phrase);
   const prefix = startsWithWord ? '\\b' : "(?:^|(?<=\\s|[([{\"']))";
   const suffix = endsWithWord ? '\\b' : "(?=\\s|[.!?;:)\\]}\"']|$)";
-  return new RegExp(`${prefix}${escaped}${suffix}`, flags);
+  const body = /^it is /i.test(phrase) ? escaped.replace(/^it is /i, "it(?:'s| is) ") : escaped;
+  return new RegExp(`${prefix}${body}${suffix}`, flags);
 }
 
-// ── Code block, URL, LaTeX, Academic Citation & Semantic Collocation Shield ──
+// ── Non-English Sentence Shield ──
+const NON_ENGLISH_STOPWORDS_REGEX =
+  /\b(?:ist|sind|nicht|auch|auf|für|mit|sich|werden|wurde|wurden|haben|sein|zu|zum|zur|vom|beim|eine|einem|einer|eines|einen|dass|oder|aber|wenn|weil|wie|wir|ihr|ihnen|dieser|diese|dieses|durch|über|unter|nach|noch|nur|schon|sehr|kann|können|müssen|nous|vous|ils|elles|dans|avec|mais|donc|cette|ces|cet|aux|des|les|une|sont|être|avoir|devons|devez|peuvent|peut|ceci|cela|très|pas|ne|du|au|sur|sous|chez|comme|même|tout|tous|toutes|leur|leurs|qui|que|quoi|dont|où|c'est|n'est|d'un|d'une|qu'il|qu'elle|j'ai|más|pero|para|como|esta|este|estos|estas|está|están|esto|hacer|puede|pueden|todos|todas|también|porque|cuando|donde|desde|hasta|entre|sobre|muy|hay|ser|estar|tiene|tienen|nuestro|nuestra|sus|del|los|las|una|unos|unas|qué|cómo|della|delle|degli|dei|nella|nelle|negli|sullo|sulla|sono|anche|questo|questa|questi|queste|essere|hanno|può|possono|molto|più|però|perché|quando|dove|tutti|tutte|nostro|nostra|loro|gli|não|pelo|pela|pelos|pelas|muito|também|são|fazer|pode|podem|onde|nosso|nossa|uma|umas|uns|dos|das|aos|nas|nos|niet|zijn|voor|naar|maar|deze|dit|heeft|hebben|worden|wordt|ook|bij|uit|tegen|zonder|zeer|wij|jullie|hun|een|het|jest|nie|się|oraz|tylko|przez|jako|które|który|która|tego|tej|tym|czy|aby|już|bardzo|może|mogą|musi|nasz|nasza)\b/gi;
+
+const CORE_ENGLISH_STOPWORDS_REGEX =
+  /\b(?:the|and|of|to|in|is|that|for|it|with|as|be|on|not|by|are|this|we|you|they|from|or|have|has|was|were|can|will|our|your|their|should|must|would|could|which|when|where|while|into|across|before|after)\b/gi;
+
+function isNonEnglishSentence(sent) {
+  const clean = sent.replace(/__PROTECTED_BLOCK_\d+__/g, ' ').trim();
+  if (!clean) return false;
+  const nonLatinChars = (
+    clean.match(/[\u0400-\u04FF\u0590-\u05FF\u0600-\u06FF\u0900-\u097F\u0E00-\u0E7F\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]/g) || []
+  ).length;
+  const latinChars = (clean.match(/[A-Za-z]/g) || []).length;
+  if (nonLatinChars >= 3 && nonLatinChars > latinChars * 0.35) return true;
+
+  const nonEngHits = (clean.match(NON_ENGLISH_STOPWORDS_REGEX) || []).length;
+  if (nonEngHits < 2) return false;
+  const engHits = (clean.match(CORE_ENGLISH_STOPWORDS_REGEX) || []).length;
+  return nonEngHits > engHits * 1.2;
+}
+
+// ── Code block, URL, LaTeX, HTML, Academic Citation, Semantic Collocation & Non-English Shield ──
 export function protectBlocks(text, protectAcademicCitations = true) {
   const blocks = [];
   let processedText = text;
@@ -142,7 +149,7 @@ export function protectBlocks(text, protectAcademicCitations = true) {
     return placeholder;
   };
 
-  // 0. Escape any literal placeholder tokens already present in user input to prevent sentinel collision
+  // 0. Escape any literal placeholder tokens already present in user input
   processedText = processedText.replace(/__PROTECTED_BLOCK_\d+__/g, stash);
 
   // 1. Fenced Markdown code blocks
@@ -151,7 +158,7 @@ export function protectBlocks(text, protectAcademicCitations = true) {
   // 2. Inline Markdown code spans
   processedText = processedText.replace(/`[^`\n]*`/g, stash);
 
-  // 3. LaTeX Display & Inline Math ($$...$$, \[...\], \(...\), $...$) — currency-safe ($20 ... $50 never mistaken for math)
+  // 3. LaTeX Display & Inline Math (currency-safe)
   processedText = processedText.replace(/\$\$[\s\S]*?\$\$/g, stash);
   processedText = processedText.replace(/\\\[[\s\S]*?\\\]/g, stash);
   processedText = processedText.replace(/\\\([\s\S]*?\\\)/g, stash);
@@ -160,42 +167,72 @@ export function protectBlocks(text, protectAcademicCitations = true) {
     stash
   );
 
-  // 4. URLs, DOIs & arXiv identifiers
-  processedText = processedText.replace(/https?:\/\/[^\s)]+/g, stash);
+  // 3b. HTML / JSX / XML tags
+  processedText = processedText.replace(/<\/?[A-Za-z][A-Za-z0-9:_-]*(?:\s+(?:"[^"\n]*"|'[^'\n]*'|[^>"'\n])*)?>/g, stash);
+
+  // 4. URLs (balanced-parenthesis safe), www. domains, emails, DOIs, arXiv IDs, CLI flags & file paths
+  const stashTrimmedUrl = (m) => {
+    const trimmed = m.replace(/[.,;:!?'"]+$/, '');
+    return stash(trimmed) + m.slice(trimmed.length);
+  };
+  processedText = processedText.replace(/https?:\/\/(?:[^\s()<>]+|\([^\s()<>]*\))+/g, stashTrimmedUrl);
+  processedText = processedText.replace(/\bwww\.[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?:\/(?:[^\s()<>]+|\([^\s()<>]*\))*)?/gi, stashTrimmedUrl);
+  processedText = processedText.replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, stash);
   processedText = processedText.replace(/\bdoi:\s*10\.\d{4,9}\/[-._;()/:A-Za-z0-9]+/gi, stash);
   processedText = processedText.replace(/\barXiv:\d{4}\.\d{4,5}(?:v\d+)?\b/gi, stash);
+  processedText = processedText.replace(/(?:^|(?<=[\s([{"']))(?:--[A-Za-z][A-Za-z0-9_-]*|-[A-Za-z0-9](?:=[A-Za-z0-9_./-]+)?\b)/g, stash);
+  processedText = processedText.replace(
+    /(?:^|(?<=[\s([{"']))(?:\.{1,2}\/[A-Za-z0-9_./-]+|(?:\/[A-Za-z0-9_.-]+){2,}|[A-Za-z]:\\[A-Za-z0-9_.\\-]+|[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]+\.[A-Za-z0-9]{1,6})(?=$|[\s)\]}.,;:!?'"])/g,
+    stash
+  );
 
-  // 5. Academic Citations & Verbatim Attributed Quotations (APA, Harvard, MLA, Chicago, IEEE, Nature) — ReDoS-bounded
+  // 5. Academic Citations & Verbatim Attributed Quotations
   if (protectAcademicCitations) {
-    // Direct quote immediately followed by an academic citation: "..." (Author, 2024, p. 12) or "..." [12]
     processedText = processedText.replace(
       /"[^"\n]{8,280}"[ \t]*(?:\([A-Z][A-Za-z'’\s&.,;–-]{0,140}\b(?:18|19|20)\d{2}[a-z]?[^)\n]{0,80}\)|\[\d+(?:[ \t]*[,–-][ \t]*\d+)*\])/g,
       stash
     );
-    // Parenthetical author-year / page citations: (Vaswani et al., 2017; Smith & Jones, 2024, pp. 142–158) or (p. 42) or (pp. 12–19)
+    processedText = processedText.replace(
+      /(\b(?:said|says|stated|states|wrote|writes|noted|notes|argued|argues|explained|explains|warned|warns|added|adds|remarked|observed|concluded|testified|recalled|claimed|insisted|declared|announced|replied|responded|told\s+[A-Za-z]+|according\s+to\s+[^,"\n]{2,50})[,:\s]+)("[^"\n]{8,320}")/gi,
+      (_, lead, quote) => lead + stash(quote)
+    );
     processedText = processedText.replace(
       /\([ \t]*(?:(?:see|cf\.|e\.g\.|i\.e\.)[,\s]+)?[A-Z][A-Za-z'’\s&.,;–-]{0,140}\b(?:18|19|20)\d{2}[a-z]?(?:[,;:\s]+(?:p|pp|vol|no|ch|sec|fig)s?\.?[ \t]*\d[\d–-]*)*[ \t]*\)/g,
       stash
     );
     processedText = processedText.replace(/\((?:p|pp|vol|no|ch|sec|fig|eq)s?\.\s*\d+(?:[–-]\d+)?\)/gi, stash);
-    // IEEE / Vancouver bracketed numeric citations: [1], [12, 15], [3–7]
     processedText = processedText.replace(/\[\d+(?:[ \t]*[,–-][ \t]*\d+)*\]/g, stash);
   }
 
-  // 6. Context-Aware Semantic Collocation Shield: protect literal technical/scientific/legal compound terms
-  // so domain words ("loss landscape", "financial leverage", "platinum catalyst", "Bayeux tapestry", "Last Will and Testament",
-  // "Peer of the Realm", "Bluetooth beacon", "test harness", "electromagnetic spectrum", "orbital trajectory", "anchor tenant")
-  // are NEVER replaced with out-of-context synonyms!
+  // 6. Context-Aware Semantic Collocation Shield
   for (const collocationRegex of CONTEXTUAL_COLLOCATION_SHIELD) {
     processedText = processedText.replace(collocationRegex, stash);
   }
+
+  // 7. Non-English Sentence Shield
+  processedText = processedText
+    .split('\n')
+    .map((line) => {
+      if (!line.trim()) return line;
+      const leading = (line.match(/^[ \t]*/) || [''])[0];
+      const sents = splitSentencesSafely(line.trim());
+      let hasForeign = false;
+      const mapped = sents.map((s) => {
+        if (isNonEnglishSentence(s)) {
+          hasForeign = true;
+          return stash(s);
+        }
+        return s;
+      });
+      return hasForeign ? leading + mapped.join(' ') : line;
+    })
+    .join('\n');
 
   return { text: processedText, blocks };
 }
 
 export function restoreBlocks(text, blocks) {
   let restoredText = text;
-  // Restore in reverse order using a function callback so $$ or $& inside LaTeX/code is never corrupted by String.replace
   for (let i = blocks.length - 1; i >= 0; i--) {
     restoredText = restoredText.replace(`__PROTECTED_BLOCK_${i}__`, () => blocks[i]);
   }
@@ -239,16 +276,16 @@ export function capitalizeSentenceStartsSafely(text) {
 }
 
 // Clause-level AI em-dash matcher: matches em-dashes (—), spaced en-dashes ( – ), or spaced double-hyphens ( -- )
-// Uses horizontal whitespace [ \t] so verse/poetry or bullet lines ending in — never lose their \n line break!
-// NEVER matches unspaced en-dashes inside numeric ranges (2020–2026, pp. 142–158, 10–15%) or compound names (Navier–Stokes)
 export const CLAUSE_EM_DASH_REGEX = /[ \t]*—[ \t]*|[ \t]+–[ \t]+|[ \t]+--[ \t]+/g;
 
-/** Expand `$1`..`$9` in a template using regex capture groups (deviation 1). */
-function expandTemplate(template, groups) {
-  return template.replace(/\$(\d)/g, (_, n) => (groups[Number(n) - 1] ?? ''));
-}
+// Shared ChatGPT / Claude / Gemini conversational wrapper patterns
+const AI_CHAT_PREAMBLE_REGEX =
+  /^\s*(?:(?:certainly|sure(?:\s+thing)?(?:,\s*i\s+can\s+help[^!.\n]*)?|of\s+course|absolutely|great\s+question|good\s+question|happy\s+to\s+help|glad\s+to\s+help|gladly|no\s+problem|got\s+it|understood)[!,.—–-]*\s+(?:here(?:'s|\s+is|\s+are)|below\s+(?:is|are)|i(?:'ve|\s+have))[^\n:]*[:\n]\s*|(?:here(?:'s|\s+is)|below\s+is)\s+(?:a|an|the|your)(?:\s+[A-Za-z-]+,?)?\s+(?:[A-Za-z-]+,?\s+){0,3}(?:revised|rewritten|polished|updated|improved|refined|draft|drafted|comprehensive|concise|clear|quick|short|brief|professional|friendly|formal|breakdown|summary|overview|version|response|reply|email|essay|article|report|memo|update|post|message|letter|template|outline|bio|guide)[^\n:]{0,80}:\s*\n+)/i;
 
-// ── Detector (site's analyzeAIProbabilities v2.5) ──
+const AI_CHAT_POSTAMBLE_REGEX =
+  /(?:\n+[ \t]*(?:---+|\*\*\*+)[ \t]*)?\n+[ \t]*(?:(?:please\s+|just\s+)?let\s+me\s+know\s+if\s+you(?:'d|\s+would|\s+want|\s+need)\s+(?:like\s+)?(?:me\s+to|any\s+(?:further\s+)?(?:tweaks|changes|edits|adjustments|revisions)|a\s+(?:shorter|longer|more))|[^\n]{0,140}(?:\bwant\s+me\s+to\s+(?:tweak|adjust|shorten|expand|tailor|rewrite|make|turn|draft)|adjust\s+the\s+tone|tweak\s+the\s+tone)[^\n]{0,100}|feel\s+free\s+to\s+ask\s+if|(?:i\s+)?hope\s+this\s+helps|if\s+you(?:'d\s+like|\s+would\s+like|\s+want|\s+need)\s+(?:me\s+to|any\s+(?:further\s+)?(?:tweaks|changes|edits|adjustments|revisions))|would\s+you\s+like\s+me\s+to|happy\s+to\s+(?:tweak|adjust|refine|tailor|shorten|expand)\b)[^\n]*$/i;
+
+// ── Detector (site's analyzeAIProbabilities v2.6) ──
 export function analyzeAIProbabilities(text, style = 'chat', protectAcademicCitations = true, intensity = 'balanced') {
   if (!text || !text.trim()) {
     return {
@@ -266,11 +303,17 @@ export function analyzeAIProbabilities(text, style = 'chat', protectAcademicCita
       avgSentenceWords: 0,
       lexicalDiversityTTR: 100,
       anaphoraCount: 0,
+      sentenceLengths: [],
     };
   }
 
-  const watermarkMatches = text.match(/[\u200B\u200C\u200D\uFEFF\u2060\u00A0]/g) || [];
-  const { text: cleanText, blocks } = protectBlocks(text, protectAcademicCitations);
+  const watermarkMatches = text.match(/[\u200B\u200C\u200D\uFEFF\u2060\u00AD\u00A0\u2009\u202F]/g) || [];
+  const normalizedForScan = text
+    .replace(/[\u200B\u200C\u200D\uFEFF\u2060\u00AD]/g, '')
+    .replace(/[\u00A0\u2009\u202F]/g, ' ')
+    .replace(/[“”]/g, '"')
+    .replace(/[‘’]/g, "'");
+  const { text: cleanText, blocks } = protectBlocks(normalizedForScan, protectAcademicCitations);
   const emDashMatches = cleanText.match(CLAUSE_EM_DASH_REGEX) || [];
 
   const words = cleanText.match(/\b[a-zA-Z'-]+\b/g) || [];
@@ -284,19 +327,25 @@ export function analyzeAIProbabilities(text, style = 'chat', protectAcademicCita
 
   const structuralChecks = [
     {
-      regex: /\b(it is|it's|this is|this isn't|is) not (just|merely|only) (about )?([^,;—.\n!?]{1,90})[,;—]+\s*(it is|it's|but rather|but)\s+/gi,
+      regex: /\b(?:it is not|it's not|it isn't|this is not|this isn't|is not)\s+(?:(?:just|merely|only)\s+)?(?:about\s+)?([^,;—.\n!?]{1,90})(?:[,;][ \t]*|[ \t]*—[ \t]*|[ \t]+--\s+)(?:it is|it's|this is|but rather|but)\s+/gi,
       label: "AI 'Not Just X, It's Y' Contrast",
-      replacement: 'More than $4, this is ',
+      replacement: 'More than [clause], this is ',
       severity: 5,
     },
     {
-      regex: /^(certainly|sure|of course|absolutely|great question)[!,.]?\s+(here is|here's|below is|i have|i've)[^\n.]*[.:]\s*/i,
+      regex: /\bwhether it(?:'s| is)\s+[^,;\n.!?]{2,55}?\s+or\s+[^,;\n.!?]{2,55}?,\s+/gi,
+      label: "AI 'Whether It's X or Y' Opener",
+      replacement: 'When / For X or Y, ',
+      severity: 4,
+    },
+    {
+      regex: AI_CHAT_PREAMBLE_REGEX,
       label: 'ChatGPT/Claude Chat Preamble',
       replacement: '[Stripped Chat Wrapper]',
       severity: 5,
     },
     {
-      regex: /\b(let me know if you('d| would) like|feel free to ask if|hope this helps|if you need any further adjustments)[^\n]*$/i,
+      regex: AI_CHAT_POSTAMBLE_REGEX,
       label: 'ChatGPT/Claude Sign-off Prompt',
       replacement: '[Stripped Chat Sign-off]',
       severity: 4,
@@ -317,6 +366,17 @@ export function analyzeAIProbabilities(text, style = 'chat', protectAcademicCita
       });
     }
   });
+
+  if (watermarkMatches.length > 0) {
+    detectedPatterns.push({
+      id: 'unicode-spacing-artifacts',
+      category: 'Unicode / Spacing Tell',
+      severity: 4,
+      matchedText: `${watermarkMatches.length}× Hidden Unicode (U+202F / Zero-Width)`,
+      message: 'Invisible zero-width or narrow no-break space (U+202F) tokenizer artifacts',
+      replacement: 'Clean ASCII whitespace',
+    });
+  }
 
   if (emDashMatches.length >= 2) {
     patternScore += emDashMatches.length * 6;
@@ -384,7 +444,6 @@ export function analyzeAIProbabilities(text, style = 'chat', protectAcademicCita
   const variance = sentenceLengths.reduce((a, b) => a + Math.pow(b - avgLen, 2), 0) / (sentenceLengths.length || 1);
   const cv = avgLen > 0 ? Math.sqrt(variance) / avgLen : 0;
 
-  // Detect consecutive sentence-starter anaphora ("This...", "This...", "Furthermore...", "Moreover...")
   let anaphoraCount = 0;
   for (let i = 1; i < sentences.length; i++) {
     const prevFirst = (sentences[i - 1].trim().match(/^([A-Za-z']+)/) || [])[1]?.toLowerCase();
@@ -399,7 +458,6 @@ export function analyzeAIProbabilities(text, style = 'chat', protectAcademicCita
     }
   }
 
-  // Moving-window lexical diversity (TTR %) so 2,000-word essays are evaluated fairly against 100-word snippets
   const windowSize = Math.min(validWords.length, 120);
   let ttrSum = 0;
   let windows = 0;
@@ -415,13 +473,15 @@ export function analyzeAIProbabilities(text, style = 'chat', protectAcademicCita
   const lexicalDiversityTTR = windows > 0 ? Math.round(ttrSum / windows) : 100;
 
   const targetCV = style === 'academic' || style === 'technical' ? 0.36 : 0.44;
-  const burstinessPenalty = sentences.length > 1 ? Math.max(0, (targetCV - Math.min(cv, targetCV)) * 38) : 4;
+  const cvSampleWeight = sentences.length >= 4 ? 1 : sentences.length / 4;
+  const burstinessPenalty = sentences.length > 1 ? Math.max(0, (targetCV - Math.min(cv, targetCV)) * 38 * cvSampleWeight) : 3;
   const anaphoraPenalty = Math.min(12, anaphoraCount * 3);
+  const effectiveWords = totalWords + 18;
   const rawAIScore = Math.min(
     99,
     Math.max(
       0,
-      Math.round((patternScore / totalWords) * 112 + burstinessPenalty + anaphoraPenalty + (watermarkMatches.length > 0 ? 8 : 0))
+      Math.round((patternScore / effectiveWords) * 112 + burstinessPenalty + anaphoraPenalty + (watermarkMatches.length > 0 ? 8 : 0))
     )
   );
   const humanScore = 100 - rawAIScore;
@@ -441,6 +501,7 @@ export function analyzeAIProbabilities(text, style = 'chat', protectAcademicCita
     avgSentenceWords: Math.round(avgLen),
     lexicalDiversityTTR,
     anaphoraCount,
+    sentenceLengths,
   };
 }
 
@@ -457,11 +518,28 @@ export function matchCase(source, target) {
   return target;
 }
 
-/** UK (en-GB) <-> US (en-US) Dialect Harmonizer for British vs. American Essays & Copy. */
+export function detectPredominantDialect(rawText) {
+  if (!rawText) return null;
+  let ukHits = 0;
+  let usHits = 0;
+  for (const [us, uk] of US_TO_UK_SPELLING) {
+    if (us === uk) continue;
+    const ukMatches = rawText.match(new RegExp(`\\b${uk}\\b`, 'gi'));
+    const usMatches = rawText.match(new RegExp(`\\b${us}\\b`, 'gi'));
+    if (ukMatches) ukHits += ukMatches.length;
+    if (usMatches) usHits += usMatches.length;
+  }
+  if (ukHits >= 1 && ukHits > usHits) return 'uk';
+  if (usHits >= 1 && usHits > ukHits) return 'us';
+  return null;
+}
+
+/** UK (en-GB) <-> US (en-US) Dialect Harmonizer */
 export function applyEnglishDialect(text, dialect = 'auto') {
   if (dialect === 'auto') return text;
   let out = text;
   for (const [us, uk] of US_TO_UK_SPELLING) {
+    if (us === uk) continue;
     const fromWord = dialect === 'uk' ? us : uk;
     const toWord = dialect === 'uk' ? uk : us;
     const re = new RegExp(`\\b${fromWord}\\b`, 'gi');
@@ -472,7 +550,7 @@ export function applyEnglishDialect(text, dialect = 'auto') {
   return out;
 }
 
-/** Non-repeating rotation selector (anti-repetition ledger shared across the whole document). */
+/** Non-repeating rotation selector */
 export function pickUniqueAlternative(alternatives, style, variationSeed, occurrenceIndex, usedSet) {
   const valid = alternatives.filter((a) => a !== undefined);
   if (valid.length === 0) return '';
@@ -501,17 +579,15 @@ export function pickUniqueAlternative(alternatives, style, variationSeed, occurr
   return valid[startIdx];
 }
 
-// Acronyms pronounced with a leading vowel sound ("an API", "an LLM", "an SQL", "an HTTP").
+// Acronyms pronounced with a leading vowel sound
 const VOWEL_SOUND_ACRONYMS =
   /^(?:AI|API|LLM|MCP|SLA|SLO|SDK|SQL|HTML|HTTP|HTTPS|SSR|SEO|AEO|ATS|ROI|SOP|RFP|NDA|IDE|ORM|IAM|AWS|F1|M1|M2|M3|M4|R1|R2)$/;
 
 /** Phonetic English indefinite article ("a" <-> "an") & grammar self-healer. */
 export function fixEnglishArticlesAndGrammar(input) {
-  // Vowel-letter words with a consonant sound ("yoo" / "w" glide) -> take "a"
   const consonantSoundVowelWords =
-    /^(?:user|users|usability|usable|used|useful|usefulness|using|usual|usually|usurp|utensil|utility|utilities|utilize|utilized|utilizing|utilization|utopia|utopian|ubiquitous|ubiquity|unanimous|unanimously|unicorn|uniform|uniformly|unify|unified|unifying|union|unique|uniquely|unison|unit|unite|united|uniting|unity|universal|universally|universe|university|universities|unilateral|url|urls|uri|uris|uuid|uuids|eulogy|euphemism|euphoria|ophoria|europe|european|euro|one|ones|once)(?:$|-)/i;
+    /^(?:user|users|usability|usable|used|useful|usefulness|using|usual|usually|usurp|utensil|utility|utilities|utilize|utilized|utilizing|utilization|utilise|utilised|utilising|utilisation|utopia|utopian|ubiquitous|ubiquitously|ubiquity|unanimous|unanimously|unicorn|unicorns|uniform|uniforms|uniformly|unify|unified|unifying|union|unions|unique|uniquely|unison|unit|units|unite|united|uniting|unity|universal|universally|universe|universes|university|universities|unilateral|url|urls|uri|uris|uuid|uuids|eulogy|euphemism|euphoria|euphoric|ophoria|europe|european|euro|euros|one|ones|once)(?:$|-)/i;
 
-  // Silent 'h' words -> take "an"
   const vowelSoundHWords =
     /^(?:hour|hours|hourly|honest|honestly|honesty|honor|honors|honorable|honour|honours|honourable|heir|heiress|heirloom|herb|herbal)(?:$|-)/i;
 
@@ -535,7 +611,7 @@ export function fixEnglishArticlesAndGrammar(input) {
     if (nextWord.startsWith('__PROTECTED')) return full;
     if (VOWEL_SOUND_ACRONYMS.test(nextWord)) return full;
     const lowerNext = nextWord.toLowerCase();
-    if (/^\d/.test(lowerNext)) return full; // "an 8-hour", "an 11" — leave numerals alone
+    if (/^\d/.test(lowerNext)) return full;
     const startsWithVowelLetter = /^[aeiou]/i.test(lowerNext);
     const isSilentH = vowelSoundHWords.test(lowerNext);
     const needsA = (!startsWithVowelLetter && !isSilentH) || consonantSoundVowelWords.test(lowerNext);
@@ -545,16 +621,21 @@ export function fixEnglishArticlesAndGrammar(input) {
     return full;
   });
 
-  // Clean up accidental duplicate prepositions or articles caused by adjacent rewrites
+  const allowedReduplications = new Set([
+    'had', 'that', 'very', 'many', 'long', 'far', 'bye', 'no', 'so', 'win', 'knock', 'blah', 'tut', 'hear', 'there',
+  ]);
   out = out
-    .replace(/\b(to|into|of|in|for|with|on|by|from|as|that|the|a|an)[ \t]+\1\b/gi, '$1')
+    .replace(/\b(to|into|of|in|for|with|on|at|by|from|as|the|a|an)[ \t]+\1\b/gi, '$1')
+    .replace(/\b([A-Za-z]{2,})[ \t]+\1\b/gi, (full, word) =>
+      allowedReduplications.has(word.toLowerCase()) ? full : word
+    )
     .replace(/\binto[ \t]+to\b/gi, 'into')
     .replace(/\bas[ \t]+a[ \t]+(proves|shows|demonstrates|reflects|highlights)\b/gi, '$1');
 
   return out;
 }
 
-// ── Morphologically Exact English Present-Participle (-ing) -> 3rd-Person Singular (-s / -es / -ies) & Infinitive Converter ──
+// ── Morphologically Exact Present-Participle (-ing) -> 3rd-Person Singular & Infinitive Converter ──
 export function conjugateParticipleToPresent3rd(ingWord) {
   const lower = ingWord.toLowerCase();
   if (!lower.endsWith('ing') || lower.length <= 4) return ingWord;
@@ -650,7 +731,7 @@ export function conjugateParticipleToPresent3rd(ingWord) {
   }
 
   const noSilentEExceptions =
-    /(?:develop|consider|deliver|discover|recover|uncover|cover|hover|lower|power|empower|overpower|tower|flower|shower|cower|trigger|foster|bolster|master|cluster|bluster|muster|luster|fluster|register|administer|minister|sinister|banister|canister|cloister|roister|encounter|counter|center|enter|reenter|render|surrender|tender|slender|gender|fender|bender|lender|sender|vendor|splendor|wander|squander|ponder|wonder|yonder|thunder|plunder|blunder|sunder|under|hinder|cinder|tinder|finder|binder|grinder|reminder|cylinder|order|border|disorder|recorder|warder|murder|girder|herder|offer|suffer|differ|prefer|refer|confer|transfer|infer|defer|pilfer|proffer|coffer|buffer|duffer|puffer|cater|water|alter|falter|palter|halter|psalter|filter|kilter|philter|shelter|welter|swelter|helter|skelter|pelt|shatter|scatter|matter|batter|chatter|flatter|platter|smatter|spatter|tatter|clatter|patter|hatter|natter|latter|clutter|flutter|mutter|stutter|utter|butter|cutter|gutter|putter|shutter|splutter|sputter|gather|lather|rather|father|weather|feather|leather|heather|tether|wether|together|altogether|bother|mother|smother|brother|other|another|further|strengthen|lengthen|shorten|heighten|lighten|tighten|brighten|frighten|straighten|broaden|widen|deepen|steepen|cheapen|sharpen|ripen|waken|awaken|weaken|shaken|taken|token|betoken|liken|darken|harken|hearken|thicken|sicken|quicken|blacken|slacken|soften|fasten|hasten|chasten|listen|glisten|christen|moisten|happen|open|reopen|pen|garden|burden|overburden|warden|harden|pardon|cordon|abandon|reckon|beckon|iron|environ|apron|patron|matron|citron|positron|neutron|proton|electron|photon|phonon|boson|fermion|lepton|hadron|baryon|meson|gluon|graviton|button|unbutton|glutton|mutton|cotton|bottom|blossom|bosom|custom|accustom|fathom|symptom|phantom|atom|idiom|axiom|theorem|problem|emblem|system|ecosystem|subsystem|item|totem|modem|tandem|random|freedom|wisdom|kingdom|boredom|martyrdom|stardom|seldom|venom|groom|bloom|boom|doom|gloom|loom|room|broom|mushroom|zoom|limit|visit|audit|edit|credit|exhibit|prohibit|inhibit|inhabit|orbit|profit|benefit|merit|inherit|deposit|elicit|solicit|recruit|suit)$/;
+    /(?:develop|consider|deliver|discover|recover|uncover|cover|hover|lower|power|empower|overpower|tower|flower|shower|cower|trigger|foster|bolster|master|cluster|bluster|muster|luster|fluster|register|administer|minister|sinister|banister|canister|cloister|roister|encounter|counter|center|enter|reenter|render|surrender|tender|slender|gender|fender|bender|lender|sender|vendor|splendor|wander|squander|ponder|wonder|yonder|thunder|plunder|blunder|sunder|under|hinder|cinder|tinder|finder|binder|grinder|reminder|cylinder|order|border|disorder|recorder|warder|murder|girder|herder|offer|suffer|differ|prefer|refer|confer|transfer|infer|defer|pilfer|proffer|coffer|buffer|duffer|puffer|cater|water|alter|falter|palter|halter|psalter|filter|kilter|philter|shelter|welter|swelter|helter|skelter|pelt|shatter|scatter|matter|batter|chatter|flatter|platter|smatter|spatter|tatter|clatter|patter|hatter|natter|latter|clutter|flutter|mutter|stutter|utter|butter|cutter|gutter|putter|shutter|splutter|sputter|gather|lather|rather|father|weather|feather|leather|heather|tether|wether|together|altogether|bother|mother|smother|brother|other|another|further|strengthen|lengthen|shorten|heighten|lighten|tighten|brighten|frighten|straighten|broaden|widen|deepen|steepen|cheapen|sharpen|ripen|waken|awaken|weaken|shaken|taken|token|betoken|liken|darken|harken|hearken|thicken|sicken|quicken|blacken|slacken|soften|fasten|hasten|chasten|listen|glisten|christen|moisten|happen|open|reopen|pen|garden|burden|overburden|warden|harden|pardon|cordon|abandon|reckon|beckon|iron|environ|apron|patron|matron|citron|positron|neutron|proton|electron|photon|phonon|boson|fermion|lepton|hadron|baryon|meson|gluon|graviton|button|unbutton|glutton|mutton|cotton|bottom|blossom|bosom|custom|accustom|fathom|symptom|phantom|atom|idiom|axiom|theorem|problem|emblem|system|ecosystem|subsystem|item|totem|modem|tandem|random|freedom|wisdom|kingdom|boredom|martyrdom|stardom|seldom|venom|groom|bloom|boom|doom|gloom|loom|room|broom|mushroom|zoom|limit|visit|audit|edit|credit|exhibit|prohibit|inhibit|inhabit|orbit|profit|benefit|merit|inherit|deposit|elicit|solicit|recruit|suit|signal|model|label|travel|level|channel|tunnel|equal|rival|marshal|pedal|total|spiral|cancel|counsel|parcel|marvel|grovel|shovel|shrivel|swivel|snivel|drivel|chisel|weasel|pummel|funnel|barrel|quarrel|squirrel|apparel|enamel|caramel|flannel|panel|kennel|tassel|vessel|mussel|towel|vowel|trowel|bowel|disembowel|jewel|refuel|fuel|duel|unravel|ravel|gravel|gavel|navel|cavil|imperil|peril|pencil|stencil|council)$/;
 
   if (
     /(?:iz|is|at|ur|ir|or|ar|er|ul|il|el|al|ol|id|od|ud|ad|ed|ak|ek|ik|ok|uk|am|em|im|om|um|an|en|in|on|un|ap|ep|ip|op|up|as|es|os|us|av|ev|iv|ov|uv)$/.test(
@@ -691,19 +772,35 @@ export function conjugateParticipleToInfinitive(ingWord) {
   return ingWord;
 }
 
+function conjugateInfinitiveToPresent3rd(baseVerb) {
+  const lower = baseVerb.toLowerCase();
+  if (!lower) return baseVerb;
+  if (lower === 'be') return 'is';
+  if (lower === 'have') return 'has';
+  if (lower === 'do') return 'does';
+  if (lower === 'go') return 'goes';
+  if (lower.endsWith('y') && lower.length > 2 && !/[aeiou]y$/.test(lower)) {
+    return lower.slice(0, -1) + 'ies';
+  }
+  if (/(?:s|sh|ch|x|z|o)$/.test(lower)) {
+    return lower + 'es';
+  }
+  return lower + 's';
+}
+
+const NOT_ONLY_VERBS = new Set([
+  'provide', 'offer', 'help', 'improve', 'enable', 'allow', 'make', 'give', 'create', 'reduce', 'increase', 'enhance', 'support', 'boost',
+  'build', 'bring', 'deliver', 'teach', 'show', 'save', 'cut', 'drive', 'shape', 'affect', 'change', 'transform', 'expand', 'strengthen',
+  'simplify', 'speed', 'protect', 'ensure', 'require', 'need', 'cost', 'take', 'have', 'foster', 'promote', 'encourage', 'empower', 'enrich',
+  'benefit', 'impact', 'influence', 'contribute', 'lead', 'produce', 'generate', 'limit', 'raise', 'lower', 'serve', 'work', 'run', 'address',
+  'solve', 'handle', 'manage', 'streamline', 'cover', 'include', 'contain', 'feature', 'reflect', 'reveal', 'demonstrate', 'highlight',
+  'illustrate', 'accelerate', 'amplify', 'develop', 'deepen', 'broaden', 'unlock', 'open', 'add', 'bolster', 'undermine', 'threaten', 'harm',
+  'hurt', 'damage', 'disrupt', 'challenge', 'inspire', 'motivate', 'connect', 'link', 'integrate', 'automate', 'optimize', 'optimise', 'secure',
+  'look', 'seem', 'appear', 'sound', 'feel', 'remain', 'become',
+]);
+
 /**
- * Multi-stage humaniser transform v2.5 (site's transformHumaniser).
- * Accepts either an options object `transformHumaniser(text, opts)` or positional arguments.
- * @param {string} text
- * @param {object|string} [opts]
- * @param {string} [opts.style='chat']            one of VOICE_MODES ids
- * @param {boolean} [opts.useContractions=true]
- * @param {'light'|'balanced'|'deep'} [opts.intensity='balanced']
- * @param {boolean} [opts.stripChatWrappers=true]
- * @param {boolean} [opts.normalizeEmDashes=true]
- * @param {number} [opts.variationSeed=0]          0..3, cycles alternative phrasings
- * @param {boolean} [opts.protectAcademicCitations=true]
- * @param {'auto'|'uk'|'us'} [opts.englishDialect='auto']
+ * Multi-stage humaniser transform v2.6 (site's transformHumaniser).
  */
 export function transformHumaniser(text, opts = {}, ...legacyArgs) {
   const normalizedOpts =
@@ -743,12 +840,12 @@ export function transformHumaniser(text, opts = {}, ...legacyArgs) {
     };
   }
 
-  // Stage 1: Strip invisible zero-width watermarks & normalise non-breaking spaces / smart quotes
-  const watermarkMatches = text.match(/[\u200B\u200C\u200D\uFEFF\u2060\u00A0]/g) || [];
+  // Stage 1: Strip invisible zero-width Unicode watermarks/soft-hyphens & normalize non-breaking spaces / smart quotes
+  const watermarkMatches = text.match(/[\u200B\u200C\u200D\uFEFF\u2060\u00AD\u00A0\u2009\u202F]/g) || [];
   const watermarksStripped = watermarkMatches.length;
   const cleanedInput = text
-    .replace(/[\u200B\u200C\u200D\uFEFF\u2060]/g, '')
-    .replace(/\u00A0/g, ' ')
+    .replace(/[\u200B\u200C\u200D\uFEFF\u2060\u00AD]/g, '')
+    .replace(/[\u00A0\u2009\u202F]/g, ' ')
     .replace(/[“”]/g, '"')
     .replace(/[‘’]/g, "'");
 
@@ -763,51 +860,104 @@ export function transformHumaniser(text, opts = {}, ...legacyArgs) {
 
   // Stage 2: Strip ChatGPT / Claude conversational preambles & sign-offs
   if (stripChatWrappers) {
-    const preambleRegex =
-      /^\s*(certainly|sure|of course|absolutely|great question|happy to help)[!,.]?\s+(here is|here's|below is|i have|i've)[^\n:]*[:\n]\s*/i;
-    if (preambleRegex.test(currentText)) {
-      currentText = currentText.replace(preambleRegex, '');
+    if (AI_CHAT_PREAMBLE_REGEX.test(currentText)) {
+      currentText = currentText.replace(AI_CHAT_PREAMBLE_REGEX, '');
       structuresFixed++;
     }
-    const postambleRegex =
-      /\n*\s*(let me know if you('d| would) like|feel free to ask if|i hope this helps|hope this helps|if you need any further adjustments|would you like me to)[^\n]*$/i;
-    if (postambleRegex.test(currentText)) {
-      currentText = currentText.replace(postambleRegex, '');
+    if (AI_CHAT_POSTAMBLE_REGEX.test(currentText)) {
+      currentText = currentText.replace(AI_CHAT_POSTAMBLE_REGEX, '');
       structuresFixed++;
     }
-    // Robotic bold-colon list starters ("- **Point:** text" -> "- Point — text") in chat/casual/email
+    // Clean robotic bold-colon list starters ("- **Point:** text") without injecting em-dashes when normalizeEmDashes is on
     if (style === 'chat' || style === 'casual' || style === 'email') {
-      const boldBulletRegex = /^(\s*[-*•]\s+)\*\*([^*]+?)\*\*:\s+/gm;
+      const boldBulletRegex = /^(\s*(?:[-*•]|\d+\.)\s+)\*\*([^*\n:]+?)(?::\*\*|\*\*:)\s+/gm;
       if (boldBulletRegex.test(currentText)) {
-        currentText = currentText.replace(boldBulletRegex, '$1$2 — ');
+        currentText = currentText.replace(boldBulletRegex, normalizeEmDashes ? '$1$2: ' : '$1$2 — ');
         structuresFixed++;
       }
     }
   }
 
-  // Stage 3: Rewrite signature AI syntactic templates ("It's not just X, it's Y", "Not only X, but also Y") — ReDoS-bounded
+  // Stage 3: Rewrite signature AI syntactic templates
+  const midSentenceFillerRegex =
+    /([,;][ \t]+)(?:it is (?:worth noting|important to note|important to remember|worth mentioning) that|it bears mentioning that|it should be noted that)[ \t]+/gi;
+  if (midSentenceFillerRegex.test(currentText)) {
+    currentText = currentText.replace(midSentenceFillerRegex, '$1');
+    structuresFixed++;
+    replacementsCount++;
+  }
+
   const contrastTemplates = [
     {
-      regex: /\b(It is|It's|This is|This isn't) not (just|merely|only) about ([^,;—.\n!?]{1,90})[,;—]+\s*(it is|it's|but rather)\s+about\s+/gi,
+      regex: /\b(It is not|It's not|It isn't|This is not|This isn't)\s+(just|merely|only)\s+about\s+([^,;—.\n!?]{1,90}?)(?:[,;][ \t]*|[ \t]*—[ \t]*|[ \t]+--\s+)(it is|it's|this is|but rather)\s+about\s+/gi,
       repl:
         style === 'academic'
           ? ['Beyond $3, the primary focus is ', 'More than $3, this analysis centers on ', 'Rather than solely $3, the core issue is ']
-          : ['Beyond $3, the real focus is ', 'More than $3, this comes down to ', 'Rather than just $3, it centers on '],
+          : ['Beyond $3, the real point is ', 'More than $3, this comes down to ', 'Rather than just $3, it centers on '],
     },
     {
-      regex: /\b(It is|It's|This is) not (just|merely|only) ([^,;—.\n!?]{1,90})[,;—]+\s*(it is|it's|but rather)\s+/gi,
+      regex: /\b(It is not|It's not|It isn't|This is not|This isn't)\s+about\s+([^,;—.\n!?]{2,80}?)(?:[,;][ \t]*|[ \t]*—[ \t]*|[ \t]+--\s+)(it is|it's|this is|but rather)\s+about\s+/gi,
+      repl:
+        style === 'academic'
+          ? ['Rather than $2, this analysis centers on ', 'Beyond $2, the primary focus is ', 'Instead of $2, the core issue is ']
+          : ['Instead of $2, this comes down to ', 'Rather than $2, the real focus is ', 'More than $2, what matters is '],
+    },
+    {
+      regex: /\b(It is not|It's not|It isn't|This is not|This isn't)\s+(just|merely|only)\s+([^,;—.\n!?]{1,90}?)(?:[,;][ \t]*|[ \t]*—[ \t]*|[ \t]+--\s+)(it is|it's|this is|but rather)\s+/gi,
       repl:
         style === 'academic'
           ? ['More than $3, it is ', 'Beyond $3, this represents ', 'Rather than solely $3, it is ']
-          : ['More than $3, it is ', 'Beyond $3, this is ', "Rather than just $3, it's "],
+          : ['More than $3, it is ', 'Beyond $3, this is ', 'Rather than just $3, it is '],
     },
     {
-      regex: /\bNot only does ([^,;\n.!?]{1,80}?) ([a-z]+),?[ \t]+but it also ([a-z]+)/gi,
-      repl: ['$1 both $2s and $3', '$1 does not merely $2; it also $3', 'In addition to its primary function, $1 also $3'],
+      regex: /\bNot only (does|do) ([^,;\n.!?]{3,90}?),?[ \t]+but (?:(it|they|he|she)[ \t]+)?also[ \t]+/gi,
+      repl: [],
+      custom: (g, pick) => {
+        const aux = g[1].toLowerCase();
+        const tokens = g[2].trim().split(/\s+/);
+        const blockers = new Set(['the', 'a', 'an', 'this', 'that', 'these', 'those', 'my', 'our', 'their', 'its', 'your', 'his', 'her', 'each', 'every', 'some', 'any', 'no', 'of', 'in', 'on', 'for', 'with', 'to', 'and', 'or']);
+        let vi = -1;
+        for (let i = 1; i < tokens.length; i++) {
+          if (NOT_ONLY_VERBS.has(tokens[i].toLowerCase()) && !blockers.has(tokens[i - 1].toLowerCase())) {
+            vi = i;
+            break;
+          }
+        }
+        if (vi < 1) return null;
+        const verb = aux === 'does' ? conjugateInfinitiveToPresent3rd(tokens[vi]) : tokens[vi].toLowerCase();
+        const subject = tokens.slice(0, vi).join(' ');
+        const rest = tokens.slice(vi + 1).join(' ');
+        const startsUpper = /^[A-Z]/.test(g[0]);
+        const lead = (startsUpper ? subject.charAt(0).toUpperCase() + subject.slice(1) : subject) + ' ' + verb + (rest ? ' ' + rest : '');
+        const pronoun = g[3] ? g[3].toLowerCase() : '';
+        const joiners = pronoun
+          ? [', and ' + pronoun + ' also ', '. ' + pronoun.charAt(0).toUpperCase() + pronoun.slice(1) + ' also ', '; ' + pronoun + ' also ']
+          : [', and also '];
+        return lead + joiners[(pick + variationSeed) % joiners.length];
+      },
     },
     {
-      regex: /\bWhether you('re| are) a ([^,;\n.!?]{1,60}?) or a ([^,;\n.!?]{1,60}?),/gi,
-      repl: ['For both $2s and $3s,', 'Across $2s and $3s alike,', 'From $2s to $3s,'],
+      regex: /\bWhether you('re| are) an? ([^,;\n.!?]{1,60}?) or an? ([^,;\n.!?]{1,60}?),/gi,
+      repl: ['For any $2 or $3,', 'From a $2 to a $3,', 'For a $2 or a $3 alike,'],
+    },
+    {
+      regex: /\bWhether it(?:'s| is)\s+([^,;\n.!?]{2,55}?)\s+or\s+([^,;\n.!?]{2,55}?),\s+/gi,
+      repl: [],
+      custom: (g, pick) => {
+        const first = g[1].trim();
+        const second = g[2].trim();
+        const startsUpper = /^[A-Z]/.test(g[0]);
+        const isGerund = /^[a-z]+ing\b/i.test(first);
+        const prefixes = isGerund
+          ? style === 'academic'
+            ? ['In ', 'Across ']
+            : ['When ', 'In ']
+          : ['For ', 'Across '];
+        const chosen = prefixes[(pick + variationSeed) % prefixes.length];
+        const conj = chosen === 'Across ' ? ' and ' : ' or ';
+        const lead = startsUpper ? chosen : chosen.toLowerCase();
+        return `${lead}${first}${conj}${second}, `;
+      },
     },
     {
       regex: /\bFrom ([^,;\n.!?]{3,35}) to ([^,;\n.!?]{3,35}),?\s+and everything in between,\s*/gi,
@@ -821,14 +971,21 @@ export function transformHumaniser(text, opts = {}, ...legacyArgs) {
 
   contrastTemplates.forEach((tpl, idx) => {
     currentText = currentText.replace(tpl.regex, (...args) => {
+      if (tpl.custom) {
+        const rewritten = tpl.custom(args.map((a) => (typeof a === 'string' ? a : '')), idx + occurrenceCounter++);
+        if (rewritten === null) return String(args[0]);
+        structuresFixed++;
+        return rewritten;
+      }
       structuresFixed++;
-      const groups = args.slice(1, -2);
-      const template = pickUniqueAlternative(tpl.repl, style, variationSeed, idx + occurrenceCounter++, usedReplacements);
-      return expandTemplate(template, groups);
+      const templateStr = pickUniqueAlternative(tpl.repl, style, variationSeed, idx + occurrenceCounter++, usedReplacements);
+      return templateStr
+        .replace(/\$2_3RD/g, () => conjugateInfinitiveToPresent3rd(String(args[2] ?? '')))
+        .replace(/\$([1-9])/g, (_, digit) => String(args[Number(digit)] ?? ''));
     });
   });
 
-  // Stage 3.5: Discourse & transition orchestrator (runs BEFORE word-level replacement)
+  // Stage 3.5: Discourse & transition orchestrator
   const transitionGroups = [
     {
       regex: /(^|\n\s*|[.!?][ \t]+)(?:Furthermore|Moreover|Additionally|In addition|What is more),\s+/gi,
@@ -884,28 +1041,54 @@ export function transformHumaniser(text, opts = {}, ...legacyArgs) {
       const chosen = pickUniqueAlternative(choices, style, variationSeed, gIdx + occurrenceCounter++, usedReplacements);
       const term = chosen.trim().replace(/,$/, '');
       if (term && !changedTerms.includes(term)) changedTerms.push(term);
-      return `${prefix}${chosen}`;
+      const matchedBody = fullMatch.slice(prefix.length);
+      const isAllCaps = /[A-Z]{2,}/.test(matchedBody) && matchedBody === matchedBody.toUpperCase();
+      return `${prefix}${isAllCaps ? chosen.toUpperCase() : chosen}`;
     });
   });
   currentText = capitalizeSentenceStartsSafely(currentText);
 
-  // Stage 4: Multi-word phrase replacements (per-occurrence anti-repetition rotation & academic register filter)
+  const filterNeighborCollisions = (candidates, fullStr, offset, matchLen) => {
+    const before = fullStr.slice(Math.max(0, offset - 28), offset);
+    const after = fullStr.slice(offset + matchLen, Math.min(fullStr.length, offset + matchLen + 28));
+    const prevWord = ((before.match(/(?:^|[\s([{"'])([A-Za-z'-]+)[ \t]+$/) || [])[1] || '').toLowerCase();
+    const nextWord = ((after.match(/^[ \t]+([A-Za-z'-]+)/) || [])[1] || '').toLowerCase();
+    if (!prevWord && !nextWord) return candidates;
+    const filtered = candidates.filter((cand) => {
+      if (!cand.trim()) return true;
+      const tokens = cand.trim().toLowerCase().replace(/[.,!?;:]+$/, '').split(/\s+/);
+      const firstTok = tokens[0] || '';
+      const lastTok = tokens[tokens.length - 1] || '';
+      if (prevWord && firstTok === prevWord) return false;
+      if (nextWord && lastTok === nextWord) return false;
+      return true;
+    });
+    return filtered.length > 0 ? filtered : candidates;
+  };
+
+  // Stage 4: Multi-word phrase replacements
   PHRASE_REPLACEMENTS.forEach((item, idx) => {
     const regex = buildPhraseRegex(item.phrase, 'gi');
     if (regex.test(currentText)) {
       regex.lastIndex = 0;
-      currentText = currentText.replace(regex, (m) => {
+      currentText = currentText.replace(regex, (m, ...rest) => {
+        const fullStr = String(rest[rest.length - 1] ?? '');
+        const offset = Number(rest[rest.length - 2] ?? 0);
         replacementsCount++;
         const pool =
           style === 'academic'
             ? item.alternatives.filter(
                 (a) =>
-                  !/\b(lots|plenty|kicker|catch|bottom line|dive|dig into|look into|key here|worth noting|keep in mind|don't forget|first off|to wrap up|big picture|at the end of the day|what's more|don't|it's|let's|we'll)\b/i.test(
+                  !/\b(lots|plenty|kicker|catch|bottom line|dive|dig into|look into|key here|worth noting|keep in mind|bear in mind|don't forget|first off|to wrap up|big picture|at the end of the day|what's more|don't|it's|let's|we'll)\b/i.test(
                     a
                   )
               )
             : item.alternatives;
-        const safePool = pool.length > 0 ? pool : item.alternatives;
+        const basePool = pool.length > 0 ? pool : item.alternatives;
+        const nextWord = ((fullStr.slice(offset + m.length, offset + m.length + 24).match(/^[ \t]+([A-Za-z'-]+)/) || [])[1] || '').toLowerCase();
+        const gerundSafe = nextWord.length > 4 && /ing$/.test(nextWord) ? basePool.filter((a) => /\b(?:to|of|for|in|on|at|by|with|from|about)$/i.test(a.trim())) : [];
+        const slotPool = gerundSafe.length > 0 ? gerundSafe : basePool;
+        const safePool = filterNeighborCollisions(slotPool, fullStr, offset, m.length);
         const repl = pickUniqueAlternative(safePool, style, variationSeed, idx + occurrenceCounter++, usedReplacements);
         if (repl && !changedTerms.includes(repl)) changedTerms.push(repl);
         return matchCase(m, repl);
@@ -913,36 +1096,188 @@ export function transformHumaniser(text, opts = {}, ...legacyArgs) {
     }
   });
 
-  // Stage 5: Single-word AI vocabulary replacements (filtered by intensity + academic register overrides)
+  // Stage 5: Single-word AI vocabulary replacements (with POS-slot, modifier & neighbor-collision guards)
+  const pureBaseVerbs = new Set([
+    'delve', 'leverage', 'utilize', 'utilise', 'facilitate', 'streamline', 'underscore', 'foster',
+    'navigate', 'unpack', 'unravel', 'embark', 'spearhead', 'bolster', 'harness', 'elevate',
+    'elucidate', 'delineate', 'ameliorate', 'mitigate', 'exemplify', 'resonate', 'captivate',
+    'galvanize', 'articulate', 'illustrate', 'encompass', 'encapsulate', 'embody', 'epitomize',
+    'alleviate', 'circumvent', 'proliferate', 'propagate', 'disseminate', 'exacerbate', 'perpetuate',
+    'undermine', 'demarcate', 'substantiate', 'corroborate', 'validate', 'authenticate', 'accentuate',
+    'amplify', 'synergize', 'operationalize', 'operationalise', 'curate', 'optimize', 'optimise',
+    'prioritize', 'prioritise', 'illuminate', 'spotlight', 'intertwine', 'intersect', 'catalyze',
+    'catapult', 'culminate', 'transcend', 'supersede', 'supplant', 'incentivize', 'incentivise',
+    'conceptualize', 'contextualize', 'revolutionize', 'revolutionise', 'juxtapose', 'extrapolate',
+    'interpolate', 'orchestrate', 'demystify', 'supercharge', 'skyrocket', 'turbocharge', 'reimagine',
+    'empower', 'unleash', 'unlock', 'crystallize', 'crystallise', 'codify', 'recalibrate',
+    'interrogate', 'anchor', 'double-click', 'showcase',
+  ]);
+  const posSlotOverrides = {
+    articulate: { nominal: ['well-spoken', 'clear', 'expressive'], adjectival: ['well-spoken', 'clear', 'expressive'], verbal: ['express', 'explain', 'voice'] },
+    spotlight: { nominal: ['focus', 'attention'], verbal: ['highlight', 'feature', 'focus on'] },
+    endeavor: { nominal: ['effort', 'attempt', 'project'], verbal: ['try', 'strive', 'aim', 'work'] },
+    endeavour: { nominal: ['effort', 'attempt', 'project'], verbal: ['try', 'strive', 'aim', 'work'] },
+    benchmark: { nominal: ['standard', 'baseline', 'reference'], verbal: ['test', 'measure', 'evaluate'] },
+    integral: { nominal: 'preserve', adjectival: ['key', 'core', 'central', 'vital'] },
+    imperative: { nominal: ['priority', 'requirement', 'necessity'], adjectival: ['essential', 'vital', 'critical', 'urgent'] },
+    stalwart: { nominal: ['veteran', 'pillar', 'mainstay'], adjectival: ['loyal', 'strong', 'steady'] },
+    prerequisite: { nominal: ['requirement', 'must-have', 'condition'], adjectival: ['required', 'needed', 'necessary'] },
+    curate: { nominal: 'preserve', verbal: ['select', 'organize', 'gather'] },
+    underscore: { nominal: 'preserve', verbal: ['highlight', 'emphasize', 'show', 'stress', 'point to'] },
+    anchor: { nominal: 'preserve', verbal: ['ground', 'base', 'center', 'root'] },
+    showcase: { nominal: 'preserve', verbal: ['highlight', 'show', 'present', 'demonstrate'] },
+  };
+  const LANDSCAPE_BUSINESS_MODS = new Set(['competitive', 'economic', 'regulatory', 'legal', 'political', 'media', 'business', 'industry', 'market', 'policy', 'financial', 'geopolitical', 'security', 'threat', 'cyber', 'healthcare', 'retail']);
+  const LANDSCAPE_DIGITAL_MODS = new Set(['digital', 'online', 'technological', 'tech', 'modern', 'current', 'evolving', 'changing']);
+  const TO_COMPLEMENT = /^[ \t]+[A-Za-z'’-]+(?:[ \t]+[A-Za-z'’-]+){0,4}[ \t]+to[ \t]/i;
+  const NAVIGATE_TO = /^[ \t]+(?:to|into|through|back)\b/i;
+  const NAVIGATE_BETWEEN = /^[ \t]+between\b/i;
+  const INFO_OBJECT = /^[ \t]+(?:[A-Za-z'’-]+[ \t]+){0,2}(?:insights?|data|knowledge|information|answers?|findings|intelligence)\b/i;
+  const modifierPools = {
+    landscape: [
+      { test: (prev) => LANDSCAPE_BUSINESS_MODS.has(prev), pool: ['market', 'field', 'environment'] },
+      { test: (prev) => LANDSCAPE_DIGITAL_MODS.has(prev), pool: ['world', 'space', 'environment'] },
+    ],
+    landscapes: [
+      { test: (prev) => LANDSCAPE_BUSINESS_MODS.has(prev), pool: ['markets', 'fields', 'environments'] },
+      { test: (prev) => LANDSCAPE_DIGITAL_MODS.has(prev), pool: ['worlds', 'spaces', 'environments'] },
+    ],
+    navigate: [
+      { test: (_p, after) => NAVIGATE_TO.test(after), pool: ['go', 'head', 'move'] },
+      { test: (_p, after) => NAVIGATE_BETWEEN.test(after), pool: ['move', 'switch'] },
+    ],
+    navigates: [
+      { test: (_p, after) => NAVIGATE_TO.test(after), pool: ['goes', 'heads', 'moves'] },
+      { test: (_p, after) => NAVIGATE_BETWEEN.test(after), pool: ['moves', 'switches'] },
+    ],
+    navigated: [
+      { test: (_p, after) => NAVIGATE_TO.test(after), pool: ['headed', 'moved', 'proceeded'] },
+      { test: (_p, after) => NAVIGATE_BETWEEN.test(after), pool: ['moved', 'switched'] },
+    ],
+    navigating: [
+      { test: (_p, after) => NAVIGATE_TO.test(after), pool: ['going', 'heading', 'moving'] },
+      { test: (_p, after) => NAVIGATE_BETWEEN.test(after), pool: ['moving', 'switching'] },
+    ],
+    empower: [{ test: (_p, after) => TO_COMPLEMENT.test(after), pool: ['enable', 'help', 'equip', 'allow'] }],
+    empowers: [{ test: (_p, after) => TO_COMPLEMENT.test(after), pool: ['enables', 'helps', 'equips', 'allows'] }],
+    empowering: [{ test: (_p, after) => TO_COMPLEMENT.test(after), pool: ['enabling', 'helping', 'equipping', 'allowing'] }],
+    empowered: [{ test: (_p, after) => TO_COMPLEMENT.test(after), pool: ['enabled', 'equipped', 'allowed'] }],
+    unlock: [{ test: (_p, after) => INFO_OBJECT.test(after), pool: ['gain', 'get', 'find'] }],
+    unlocks: [{ test: (_p, after) => INFO_OBJECT.test(after), pool: ['gains', 'gets', 'uncovers'] }],
+    unlocked: [{ test: (_p, after) => INFO_OBJECT.test(after), pool: ['gained', 'uncovered', 'found'] }],
+    unlocking: [{ test: (_p, after) => INFO_OBJECT.test(after), pool: ['gaining', 'getting', 'finding'] }],
+  };
+  const nominalDetSet = new Set(['a', 'an', 'the', 'my', 'your', 'our', 'their', 'his', 'its', 'no', 'every', 'each', 'another', 'this', 'that', 'these', 'those']);
+  const singularOnlyDetSet = new Set(['a', 'an', 'each', 'every', 'another', 'this', 'that']);
+  const verbalAuxOrPronSet = new Set([
+    'must', 'should', 'would', 'could', 'can', 'may', 'might', 'will', 'shall', 'do', 'does', 'did',
+    "don't", "doesn't", "didn't", 'cannot', "can't", "won't", "shouldn't", "couldn't", "wouldn't", "let's",
+    'we', 'they', 'i', 'you',
+  ]);
+  const copulaOrIntensifierSet = new Set([
+    'very', 'quite', 'highly', 'deeply', 'remarkably', 'truly', 'fairly', 'rather', 'too', 'so', 'more', 'most', 'less', 'least',
+    'is', 'are', 'was', 'were', 'am', 'be', 'been', 'being', 'seem', 'seems', 'seemed', 'appear', 'appears', 'appeared', 'remain', 'remains', 'remained', 'become', 'becomes', 'became',
+  ]);
+  const passiveAuxSet = new Set(['be', 'is', 'are', 'was', 'were', 'been', 'being', 'get', 'gets', 'got', 'gotten', 'getting', 'as']);
+
   const minSeverity = intensity === 'light' ? 4 : intensity === 'balanced' ? 3 : 1;
   Object.entries(AI_WORDS_MAP).forEach(([word, data], idx) => {
     if (data.severity < minSeverity) return;
-    // In Academic or Technical mode, preserve legitimate methodological & disciplinary terms
     if ((style === 'academic' || style === 'technical') && ACADEMIC_METHODOLOGY_TERMS.has(word)) {
       return;
     }
-    const regex = new RegExp(`\\b${word}\\b`, 'gi');
+    const escapedWord = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(`(?<![A-Za-z0-9_-])${escapedWord}(?![A-Za-z0-9_-])`, 'gi');
     if (regex.test(currentText)) {
       regex.lastIndex = 0;
-      currentText = currentText.replace(regex, (m) => {
-        replacementsCount++;
-        const pool =
+      currentText = currentText.replace(regex, (m, offset, fullStr) => {
+        const beforeSlice = fullStr.slice(Math.max(0, offset - 32), offset);
+        const afterSlice = fullStr.slice(offset + m.length, Math.min(fullStr.length, offset + m.length + 56));
+        const prevWord = ((beforeSlice.match(/(?:^|[\s([{"'])([A-Za-z'-]+)[ \t]+$/) || [])[1] || '').toLowerCase();
+        const prevTwoWord = ((beforeSlice.match(/(?:^|[\s([{"'])([A-Za-z'-]+)[ \t]+[A-Za-z'-]+[ \t]+$/) || [])[1] || '').toLowerCase();
+        const prevTwo = ((beforeSlice.match(/([A-Za-z'-]+)[ \t]+to[ \t]+$/i) || [])[1] || '').toLowerCase();
+        const isInfinitiveTo =
+          prevWord === 'to' &&
+          !['due', 'according', 'prior', 'key', 'central', 'essential', 'vital', 'crucial', 'critical', 'akin', 'similar', 'compared', 'relative', 'thanks', 'next', 'close'].includes(prevTwo);
+        const isDetModNominal =
+          singularOnlyDetSet.has(prevTwoWord) &&
+          Boolean(prevWord) &&
+          !verbalAuxOrPronSet.has(prevWord) &&
+          prevWord !== 'to' &&
+          prevWord !== 'not';
+        const isNominalSlot = nominalDetSet.has(prevWord) || isDetModNominal;
+        const isVerbalSlot = isInfinitiveTo || verbalAuxOrPronSet.has(prevWord);
+        const isAdjSlot = copulaOrIntensifierSet.has(prevWord);
+        const followedByPrepOrPunct = /^(?:[.,;:!?)\]}"']|[ \t]+(?:of|in|on|at|for|with|from|by|to|into|over|under|between|among|across|through|during|before|after|without|within|that|which|who|whom|whose|where|when|and|or|but)\b|$)/i.test(
+          afterSlice
+        );
+
+        let basePool =
           style === 'academic' && Object.prototype.hasOwnProperty.call(ACADEMIC_AI_OVERRIDES, word)
             ? ACADEMIC_AI_OVERRIDES[word]
             : data.alternatives;
-        const repl = pickUniqueAlternative(pool, style, variationSeed, idx + occurrenceCounter++, usedReplacements);
+        const posRule = posSlotOverrides[word];
+        if (posRule) {
+          if (isVerbalSlot && posRule.verbal) {
+            basePool = posRule.verbal;
+          } else if (isAdjSlot && posRule.adjectival) {
+            basePool = posRule.adjectival;
+          } else if (isNominalSlot) {
+            if (!followedByPrepOrPunct && posRule.adjectival) {
+              basePool = posRule.adjectival;
+            } else if (posRule.nominal === 'preserve') {
+              return m;
+            } else if (posRule.nominal) {
+              basePool = posRule.nominal;
+            }
+          }
+        } else if (pureBaseVerbs.has(word) && isNominalSlot) {
+          return m;
+        }
+
+        const modRules = modifierPools[word];
+        if (modRules) {
+          const hit = modRules.find((rule) => rule.test(prevWord, afterSlice));
+          if (hit) basePool = hit.pool;
+        }
+
+        if (word.endsWith('ed') && (passiveAuxSet.has(prevWord) || /^[ \t]+by\b/i.test(afterSlice))) {
+          const singleWordParticiples = basePool.filter((a) => !a.trim().includes(' '));
+          if (singleWordParticiples.length > 0) basePool = singleWordParticiples;
+        }
+
+        const safePool = filterNeighborCollisions(basePool, fullStr, offset, m.length);
+        replacementsCount++;
+        const repl = pickUniqueAlternative(safePool, style, variationSeed, idx + occurrenceCounter++, usedReplacements);
         if (repl && !changedTerms.includes(repl)) changedTerms.push(repl);
         return matchCase(m, repl);
       });
     }
   });
 
-  // Stage 6: Normalise excessive Clause-Level AI Em-Dashes (— or spaced – or --), NEVER breaking numeric/page en-dashes (142–158, 2020–2026) or verse \n breaks
+  // Stage 6: Normalise excessive Clause-Level AI Em-Dashes
   if (normalizeEmDashes) {
     let dashCounter = 0;
-    currentText = currentText.replace(CLAUSE_EM_DASH_REGEX, () => {
+    let clauseDashCounter = 0;
+    let asideOpen = false;
+    const dashProbe = /[ \t]*—[ \t]*|[ \t]+–[ \t]+|[ \t]+--[ \t]+/;
+    const independentClauseStart = /^(?:I|[Ww]e|[Yy]ou|[Tt]hey|[Hh]e|[Ss]he|[Ii]t|[Tt]here)\b/;
+    currentText = currentText.replace(CLAUSE_EM_DASH_REGEX, (match, offset, fullStr) => {
       dashCounter++;
       emDashesFixed++;
+      const tail = fullStr.slice(offset + match.length);
+      if (asideOpen) {
+        asideOpen = false;
+        return /^(?:[.!?)]|$)/.test(tail) ? '' : ', ';
+      }
+      if (dashProbe.test(tail.split(/[.!?\n]/)[0])) {
+        asideOpen = true;
+        return ', ';
+      }
+      if (independentClauseStart.test(tail)) {
+        clauseDashCounter++;
+        return /^I\b/.test(tail) || clauseDashCounter % 2 === 1 ? '. ' : '; ';
+      }
       if (style === 'chat' || style === 'casual') {
         return dashCounter % 2 === 1 ? ', ' : ' - ';
       }
@@ -950,13 +1285,11 @@ export function transformHumaniser(text, opts = {}, ...legacyArgs) {
     });
   }
 
-  // Stage 7: Burstiness & Morphologically Exact Cadence Splitter (balanced / deep only)
+  // Stage 7: Burstiness & Morphologically Exact Cadence Splitter
   if (intensity === 'balanced' || intensity === 'deep') {
-    // 7a. Morphologically verified participle clause splitters (", thereby reducing" -> ". This reduces" / ", helping to reduce")
     currentText = currentText.replace(/[,;]\s+thereby\s+([a-z]+ing)\b/gi, (fullMatch, ingWord, offset, fullStr) => {
       structuresFixed++;
       const trailingSlice = fullStr.slice(offset + fullMatch.length, offset + fullMatch.length + 70);
-      // If followed by a parallel participle ("thereby reducing X and fostering Y"), keep participle form so parallelism never breaks
       if (/^[^.;!?]{1,55}\band\s+[a-z]+ing\b/i.test(trailingSlice)) {
         return `, ${ingWord}`;
       }
@@ -1032,37 +1365,46 @@ export function transformHumaniser(text, opts = {}, ...legacyArgs) {
       }
     });
 
-    // 7b. Break monotonous long sentences (>=22 words) & consecutive sentence-starter anaphora per paragraph
+    const discourseOpenerSet = new Set([
+      'overall', 'plus', 'also', 'still', 'further', 'furthermore', 'moreover', 'additionally',
+      'however', 'nevertheless', 'nonetheless', 'consequently', 'therefore', 'thus', 'hence',
+      'accordingly', 'meanwhile', 'similarly', 'likewise', 'notably', 'specifically', 'importantly',
+      'beyond that', 'beyond this', 'along with that', 'alongside this', 'on top of that',
+      'at the same time', 'that said', 'even so', 'as a result', 'because of this', 'because of that',
+      'in short', 'in sum', 'in synthesis', 'in parallel', 'in addition', 'in turn', 'in practice',
+      'for example', 'for instance', 'for this reason', 'by contrast', 'taken together', 'to wrap up',
+      'at the end of the day',
+    ]);
     const paragraphs = currentText.split(/\n{2,}/);
     const seenParaOpeners = new Set();
     const processedParagraphs = paragraphs.map((para, pIdx) => {
-      let updatedPara = para.trim();
+      let updatedPara = para.replace(/^\n+|\s+$/g, '');
 
-      // Guard against two paragraphs starting with the same 1-3 word opener
-      const openerMatch = updatedPara.match(/^([A-Za-z']+(?:\s+[A-Za-z']+){0,2}),\s+/);
+      const openerMatch = updatedPara.match(/^([A-Za-z']+(?:\s+[A-Za-z']+){0,4}),\s+/);
       if (openerMatch) {
         const openerKey = openerMatch[1].toLowerCase();
-        if (seenParaOpeners.has(openerKey)) {
-          updatedPara = updatedPara.slice(openerMatch[0].length);
-          if (/^[a-z]/.test(updatedPara)) {
-            updatedPara = updatedPara.charAt(0).toUpperCase() + updatedPara.slice(1);
+        if (discourseOpenerSet.has(openerKey)) {
+          if (seenParaOpeners.has(openerKey)) {
+            updatedPara = updatedPara.slice(openerMatch[0].length);
+            if (/^[a-z]/.test(updatedPara)) {
+              updatedPara = updatedPara.charAt(0).toUpperCase() + updatedPara.slice(1);
+            }
+            structuresFixed++;
+          } else {
+            seenParaOpeners.add(openerKey);
           }
-          structuresFixed++;
-        } else {
-          seenParaOpeners.add(openerKey);
         }
       }
 
-      // Preserve single line breaks inside paragraphs (poetic verse stanzas, bullet lists, headings)
       const lines = updatedPara.split('\n');
       const processedLines = lines.map((line, lIdx) => {
+        if (/^\s*(?:#{1,6}\s|\|)/.test(line)) return line;
         const leadingIndent = (line.match(/^[ \t]+/) || [''])[0];
         const sentences = splitSentencesSafely(line);
         let prevStarter = '';
         const variedSentences = sentences.map((s, sIdx) => {
           let currentSent = s;
 
-          // Intra-paragraph Anaphora Breaker: if two consecutive sentences start with "This [verb/noun]..."
           const starterMatch = currentSent.trim().match(/^([A-Za-z']+)\s+([a-z]+)/);
           if (starterMatch) {
             const firstWord = starterMatch[1].toLowerCase();
@@ -1080,25 +1422,28 @@ export function transformHumaniser(text, opts = {}, ...legacyArgs) {
 
           const sentWords = currentSent.match(/\b[a-zA-Z'-]+\b/g) || [];
           const wordCount = sentWords.filter((w) => !w.startsWith('__PROTECTED')).length;
-          // Guard: Only split on ", and " when followed by an explicit new clause subject (pronoun/article/demonstrative),
-          // NEVER inside a 3-item verb or noun serial list ("A, B, and C")!
           const independentClauseAndRegex =
-            /,[ \t]+(?:while|whereas|and(?=[ \t]+(?:we|they|it|he|she|you|i|this|that|these|those|the|a|an|our|their|its|his|her|your|my|many|most|some|all|several|prior|recent|such|each|every)\b))[ \t]+([a-z])/i;
+            /,[ \t]+(?:(while|whereas)|(and)(?=[ \t]+(?:we|they|it|he|she|you|i|this|that|these|those|the|a|an|our|their|its|his|her|your|my|many|most|some|all|several|prior|recent|such|each|every)\b))[ \t]+([a-z])/i;
           if (wordCount >= 22 && independentClauseAndRegex.test(currentSent)) {
             structuresFixed++;
-            const connectorChoices =
-              style === 'chat' || style === 'casual'
-                ? ['. Plus, ', '. At the same time, ', '. Along with that, ', '. ']
+            const splitIsAdditive = Boolean((currentSent.match(independentClauseAndRegex) || [])[2]);
+            const connectorChoices = splitIsAdditive
+              ? style === 'chat' || style === 'casual'
+                ? ['. Plus, ', '. Also, ', '. On top of that, ', '. ']
                 : style === 'academic'
-                ? ['. Concurrently, ', '. By contrast, ', '. At the same time, ', '. In parallel, ']
-                : ['. Meanwhile, ', '. In parallel, ', '. At the same time, ', '. '];
+                ? ['. In addition, ', '. Concurrently, ', '. Likewise, ', '. ']
+                : ['. Also, ', '. In addition, ', '. On top of that, ', '. ']
+              : style === 'chat' || style === 'casual'
+              ? ['. Meanwhile, ', '. At the same time, ', '. By comparison, ', '. ']
+              : style === 'academic'
+              ? ['. By contrast, ', '. At the same time, ', '. Concurrently, ', '. ']
+              : ['. Meanwhile, ', '. By contrast, ', '. At the same time, ', '. '];
             const connector = connectorChoices[(pIdx + lIdx + sIdx + variationSeed) % connectorChoices.length];
             const needsCap = connector.trim().endsWith('.');
-            return currentSent.replace(independentClauseAndRegex, (_, firstChar) =>
+            return currentSent.replace(independentClauseAndRegex, (_, _contrastWord, _andWord, firstChar) =>
               connector + (needsCap ? firstChar.toUpperCase() : firstChar.toLowerCase())
             );
           }
-          // Dynamic Relative-Clause Cadence Breaker for long uniform sentences (>= 21 words) with ", which [verb]"
           if (wordCount >= 21 && /,[ \t]+which[ \t]+([a-z]+s)\b/i.test(currentSent)) {
             structuresFixed++;
             const relChoices =
@@ -1108,21 +1453,22 @@ export function transformHumaniser(text, opts = {}, ...legacyArgs) {
             const chosenRel = relChoices[(pIdx + lIdx + sIdx + variationSeed) % relChoices.length];
             return currentSent.replace(/,[ \t]+which[ \t]+([a-z]+s)\b/i, (_, verb) => `${chosenRel}${verb}`);
           }
-          // Dynamic Participial-Clause Cadence Breaker for long uniform sentences (>= 22 words) with ", [participle]ing "
-          if (
-            wordCount >= 22 &&
-            /,[ \t]+(enabling|allowing|forcing|prompting|causing|helping|driving|creating|generating|producing|yielding|reducing|increasing|improving|enhancing|accelerating|expanding)[ \t]+/i.test(
-              currentSent
-            )
-          ) {
-            structuresFixed++;
-            return currentSent.replace(
-              /,[ \t]+(enabling|allowing|forcing|prompting|causing|helping|driving|creating|generating|producing|yielding|reducing|increasing|improving|enhancing|accelerating|expanding)[ \t]+/i,
-              (_, ingWord) => {
-                const thirdVerb = conjugateParticipleToPresent3rd(ingWord);
-                return style === 'academic' ? `. In turn, this ${thirdVerb} ` : `. This ${thirdVerb} `;
-              }
-            );
+          const trailingParticipleMatch = currentSent.match(
+            /^(.*?),[ \t]+(enabling|allowing|forcing|prompting|causing|helping|driving|creating|generating|producing|yielding|reducing|increasing|improving|enhancing|accelerating|expanding|highlighting|showcasing|underscoring|emphasizing|emphasising|illustrating|signaling|signalling|reflecting|revealing|reinforcing|confirming|showing|stressing|demonstrating|presenting|exhibiting|featuring|proving|indicating)[ \t]+([^,]+)$/i
+          );
+          if (wordCount >= 18 && trailingParticipleMatch) {
+            const rawPrefixWords = trailingParticipleMatch[1].match(/\b[a-zA-Z'-]+\b/g) || [];
+            const prefixWords = rawPrefixWords.filter((w) => !w.startsWith('__PROTECTED')).length;
+            const tailText = trailingParticipleMatch[3];
+            if (prefixWords >= 5 && !/\band\s+[a-z]+ing\b/i.test(tailText.slice(0, 55))) {
+              structuresFixed++;
+              const thirdVerb = conjugateParticipleToPresent3rd(trailingParticipleMatch[2]);
+              const bridge =
+                style === 'academic'
+                  ? ['. In turn, this ', '. Specifically, this ', '; in turn, this '][(pIdx + lIdx + sIdx + variationSeed) % 3]
+                  : ['. This ', '. That ', '. In practice, this '][(pIdx + lIdx + sIdx + variationSeed) % 3];
+              return `${trailingParticipleMatch[1]}${bridge}${thirdVerb} ${tailText}`;
+            }
           }
           return currentSent;
         });
@@ -1135,19 +1481,26 @@ export function transformHumaniser(text, opts = {}, ...legacyArgs) {
     currentText = processedParagraphs.join('\n\n');
   }
 
-  // Stage 8: Tone & Contraction Calibration (with smart "it's" -> "it has" vs "it is" disambiguation & modal "have to" guard)
+  // Stage 8: Tone & Contraction Calibration
   if (useContractions && style !== 'academic') {
+    const auxHaveParticipleLookahead =
+      '(?=[ \\t]+(?:(?:already|always|also|often|just|only|ever|never|still|recently|now)[ \\t]+)?(?:been|got|gotten|had|done|made|seen|taken|given|found|known|shown|grown|come|gone|run|set|put|kept|left|lost|held|spent|sent|brought|thought|led|built|begun|proven|[a-z]{3,}ed)\\b)';
+    const whOrComparativeTraceLookbehind =
+      '(?<!\\b(?:who|what|where|when|why|how|which|whatever|whoever|wherever|whichever|however|than|as)[ \\t]+)';
+    const nonFinalClauseLookahead =
+      '(?=[ \\t]+(?!(?:and|or|but|nor|yet|so|than|as)\\b)[A-Za-z0-9"\'])';
     Object.entries(CONTRACTION_MAP).forEach(([full, contract]) => {
-      // Never contract modal obligation "have to" ("you have to" must never become "you've to")
-      const modalGuard = /\bhave$/.test(full) ? '(?!\\s+to\\b)' : '';
-      const regex = new RegExp(`\\b${full}\\b${modalGuard}`, 'gi');
+      const isNegation = /\bnot$|^cannot$/i.test(full);
+      const isAuxHave = /\bhave$/i.test(full) && !isNegation;
+      const prefixGuard = isNegation || isAuxHave ? '' : whOrComparativeTraceLookbehind;
+      const suffixGuard = isNegation ? '' : isAuxHave ? auxHaveParticipleLookahead : nonFinalClauseLookahead;
+      const regex = new RegExp(`${prefixGuard}\\b${full}\\b${suffixGuard}`, 'gi');
       if (regex.test(currentText)) {
         regex.lastIndex = 0;
         currentText = currentText.replace(regex, (m) => matchCase(m, contract));
       }
     });
   } else {
-    // Disambiguate "it's + past participle" -> "it has" vs "it's" -> "it is"
     currentText = currentText.replace(
       /\b(it's)\s+(been|become|grown|shown|taken|had|got|gotten|made|done|given|seen|come|gone|found|known|led|kept|left|brought|thought|built|spent|sent|lost|held|set|put|run|begun|proven|demonstrated|remained|emerged|evolved)\b/gi,
       (_, its, pp) => `${matchCase(its, 'it has')} ${pp}`
@@ -1168,14 +1521,16 @@ export function transformHumaniser(text, opts = {}, ...legacyArgs) {
   }
 
   // Stage 8.5: UK (en-GB) / US (en-US) Dialect Calibration
-  if (englishDialect !== 'auto') {
-    currentText = applyEnglishDialect(currentText, englishDialect);
+  const effectiveDialect =
+    englishDialect !== 'auto' ? englishDialect : detectPredominantDialect(cleanedInput) === 'uk' ? 'uk' : 'auto';
+  if (effectiveDialect !== 'auto') {
+    currentText = applyEnglishDialect(currentText, effectiveDialect);
   }
 
   // Stage 9: Phonetic a/an & grammar agreement self-healer
   currentText = fixEnglishArticlesAndGrammar(currentText);
 
-  // Final cleanup: horizontal whitespace / stacked transitions / orphaned commas, preserving \n, \n\n, and scholarly abbreviations
+  // Final cleanup
   currentText = capitalizeSentenceStartsSafely(
     currentText
       .replace(/\r\n/g, '\n')
@@ -1186,6 +1541,8 @@ export function transformHumaniser(text, opts = {}, ...legacyArgs) {
       .replace(/[ \t]{2,}/g, ' ')
       .replace(/[ \t]+,/g, ',')
       .replace(/,[ \t]*,/g, ',')
+      .replace(/([.!?])[ \t]+[.,;:]+/g, '$1')
+      .replace(/(?:^|\n)[ \t]*(?:[,;:]+|\.(?!\.))[ \t]*/g, (m) => (m.startsWith('\n') ? '\n' : ''))
       .replace(/[ \t]+\n/g, '\n')
       .replace(/\n{3,}/g, '\n\n')
       .trim()
@@ -1203,9 +1560,7 @@ export function transformHumaniser(text, opts = {}, ...legacyArgs) {
 }
 
 /**
- * Split text into segments for the "Highlight changes" view (site's highlightedSegments).
- * Marks every occurrence of a term the engine inserted.
- * @returns {Array<{part: string, isMatch: boolean}>|null}
+ * Split text into segments for the "Highlight changes" view.
  */
 export function highlightChangedTerms(text, changedTerms) {
   if (!text || !changedTerms || changedTerms.length === 0) return null;
@@ -1221,29 +1576,148 @@ export function highlightChangedTerms(text, changedTerms) {
 
 // ── Studio Visual Word Diff, Sentence AI Heatmap & Multi-Detector Bypass Radar ──
 
+function mergeWordDiffTokens(raw, orderChangeRuns = false) {
+  let source = raw;
+  if (orderChangeRuns) {
+    source = [];
+    let removedBuf = '';
+    let addedBuf = '';
+    const flush = () => {
+      if (removedBuf) source.push({ type: 'removed', text: removedBuf });
+      if (addedBuf) source.push({ type: 'added', text: addedBuf });
+      removedBuf = '';
+      addedBuf = '';
+    };
+    for (const tok of raw) {
+      if (tok.type === 'same') {
+        flush();
+        source.push(tok);
+      } else if (tok.type === 'removed') {
+        removedBuf += tok.text;
+      } else {
+        addedBuf += tok.text;
+      }
+    }
+    flush();
+  }
+  const merged = [];
+  for (const tok of source) {
+    if (merged.length > 0 && merged[merged.length - 1].type === tok.type) {
+      merged[merged.length - 1].text += tok.text;
+    } else {
+      merged.push({ ...tok });
+    }
+  }
+  return merged;
+}
+
+function myersTokenDiff(a, b, maxD) {
+  const n = a.length;
+  const m = b.length;
+  if (n === 0) return b.map((t) => ({ type: 'added', text: t }));
+  if (m === 0) return a.map((t) => ({ type: 'removed', text: t }));
+  const limit = Math.min(n + m, maxD);
+  const off = limit + 1;
+  const v = new Int32Array(2 * limit + 3);
+  const trace = [];
+  let found = -1;
+  for (let d = 0; d <= limit && found < 0; d++) {
+    trace.push(v.slice(off - d - 1, off + d + 2));
+    for (let k = -d; k <= d; k += 2) {
+      let x;
+      if (k === -d || (k !== d && v[off + k - 1] < v[off + k + 1])) {
+        x = v[off + k + 1];
+      } else {
+        x = v[off + k - 1] + 1;
+      }
+      let y = x - k;
+      while (x < n && y < m && a[x] === b[y]) {
+        x++;
+        y++;
+      }
+      v[off + k] = x;
+      if (x >= n && y >= m) {
+        found = d;
+        break;
+      }
+    }
+  }
+  if (found < 0) return null;
+
+  const edits = [];
+  let x = n;
+  let y = m;
+  for (let d = found; d >= 0; d--) {
+    const snap = trace[d];
+    const k = x - y;
+    const prevK = k === -d || (k !== d && snap[k - 1 + d + 1] < snap[k + 1 + d + 1]) ? k + 1 : k - 1;
+    const prevX = snap[prevK + d + 1];
+    const prevY = prevX - prevK;
+    while (x > prevX && y > prevY) {
+      edits.push({ type: 'same', text: a[x - 1] });
+      x--;
+      y--;
+    }
+    if (d > 0) {
+      if (x === prevX) edits.push({ type: 'added', text: b[y - 1] });
+      else edits.push({ type: 'removed', text: a[x - 1] });
+    }
+    x = prevX;
+    y = prevY;
+  }
+  return edits.reverse();
+}
+
+function boundedLinearDiff(a, b, maxD = 2400) {
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start++;
+  let endA = a.length;
+  let endB = b.length;
+  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
+    endA--;
+    endB--;
+  }
+  const head = a.slice(0, start).map((t) => ({ type: 'same', text: t }));
+  const tail = a.slice(endA).map((t) => ({ type: 'same', text: t }));
+  const midA = a.slice(start, endA);
+  const midB = b.slice(start, endB);
+  const mid =
+    myersTokenDiff(midA, midB, maxD) ?? [
+      ...midA.map((t) => ({ type: 'removed', text: t })),
+      ...midB.map((t) => ({ type: 'added', text: t })),
+    ];
+  return mergeWordDiffTokens([...head, ...mid, ...tail], true);
+}
+
 /**
  * Compute word-level LCS diff between original and humanised text.
- * @param {string} beforeText
- * @param {string} afterText
- * @returns {Array<{type: 'same'|'removed'|'added', text: string}>}
+ * Uses bounded linear diff on single oversized paragraphs to prevent infinite recursion.
  */
-export function computeWordLevelDiff(beforeText, afterText) {
+export function computeWordLevelDiff(beforeText, afterText, depth = 0) {
   if (!beforeText || !beforeText.trim() || !afterText || !afterText.trim()) return [];
   const tokenize = (str) => str.split(/(\s+)/).filter((t) => t.length > 0);
   const a = tokenize(beforeText);
   const b = tokenize(afterText);
 
-  // Guard against quadratic blowup on 5,000+ word essays by diffing paragraph-by-paragraph
   if (a.length * b.length > 220000) {
     const aParas = beforeText.split(/\n{2,}/);
     const bParas = afterText.split(/\n{2,}/);
-    const maxLen = Math.max(aParas.length, bParas.length);
-    const out = [];
-    for (let p = 0; p < maxLen; p++) {
-      if (p > 0) out.push({ type: 'same', text: '\n\n' });
-      out.push(...computeWordLevelDiff(aParas[p] || '', bParas[p] || ''));
+    if (depth === 0 && aParas.length > 1 && aParas.length === bParas.length) {
+      const out = [];
+      for (let p = 0; p < aParas.length; p++) {
+        if (p > 0) out.push({ type: 'same', text: '\n\n' });
+        const ap = aParas[p];
+        const bp = bParas[p];
+        if (!ap.trim() || !bp.trim()) {
+          if (ap) out.push({ type: 'removed', text: ap });
+          if (bp) out.push({ type: 'added', text: bp });
+        } else {
+          out.push(...computeWordLevelDiff(ap, bp, depth + 1));
+        }
+      }
+      return out;
     }
-    return out;
+    return boundedLinearDiff(a, b);
   }
 
   const m = a.length;
@@ -1279,33 +1753,32 @@ export function computeWordLevelDiff(beforeText, afterText) {
   while (i < m) raw.push({ type: 'removed', text: a[i++] });
   while (j < n) raw.push({ type: 'added', text: b[j++] });
 
-  const merged = [];
-  for (const tok of raw) {
-    if (merged.length > 0 && merged[merged.length - 1].type === tok.type) {
-      merged[merged.length - 1].text += tok.text;
-    } else {
-      merged.push({ ...tok });
-    }
-  }
-  return merged;
+  return mergeWordDiffTokens(raw, false);
 }
 
 /**
  * Sentence-by-sentence AI cadence & vocabulary risk heatmap.
- * @param {string} text
- * @param {string} [style='chat']
- * @returns {Array<{text: string, wordCount: number, tier: 'high'|'moderate'|'human', reason: string, paragraphIndex: number}>}
  */
-export function analyzeSentenceHeatmap(text, style = 'chat') {
+export function analyzeSentenceHeatmap(text, style = 'chat', protectAcademicCitations = true) {
   if (!text || !text.trim()) return [];
-  const paragraphs = text.split(/\n{2,}/);
+  const normalizedText = text
+    .replace(/[\u200B\u200C\u200D\uFEFF\u2060\u00AD]/g, '')
+    .replace(/[\u00A0\u2009\u202F]/g, ' ')
+    .replace(/[“”]/g, '"')
+    .replace(/[‘’]/g, "'");
+  const { text: cleanFull, blocks } = protectBlocks(normalizedText, protectAcademicCitations);
+  const paragraphs = cleanFull.split(/\n{2,}/);
   const items = [];
 
   paragraphs.forEach((para, pIdx) => {
     const sents = splitSentencesSafely(para.trim()).filter((s) => s.trim().length > 0);
+    let prevWc = -1;
     sents.forEach((s) => {
-      const words = s.match(/\b[a-zA-Z'-]+\b/g) || [];
-      const wc = words.length;
+      const rawWords = s.match(/\b[a-zA-Z'-]+\b/g) || [];
+      const words = rawWords.filter((w) => !w.startsWith('__PROTECTED'));
+      const displaySent = restoreBlocks(s, blocks);
+      const displayWords = displaySent.match(/\b[a-zA-Z0-9'-]+\b/g) || [];
+      const wc = displayWords.length || words.length;
       let aiHits = 0;
       words.forEach((w) => {
         const low = w.toLowerCase();
@@ -1314,7 +1787,11 @@ export function analyzeSentenceHeatmap(text, style = 'chat') {
       });
       const hasEmDash = CLAUSE_EM_DASH_REGEX.test(s);
       CLAUSE_EM_DASH_REGEX.lastIndex = 0;
-      const hasRoboticStarter = /^(Furthermore|Moreover|Additionally|Consequently|In conclusion|It is worth noting|In today's)/i.test(s.trim());
+      const hasRoboticStarter = /^(Furthermore|Moreover|Additionally|Consequently|In conclusion|It is worth noting|It is important to note|In today's)/i.test(
+        s.trim()
+      );
+      const isUniformNeighbor = prevWc >= 15 && prevWc <= 25 && wc >= 16 && wc <= 24 && Math.abs(wc - prevWc) <= 4;
+      prevWc = wc;
 
       let tier = 'human';
       let reason = 'Natural human cadence & vocabulary';
@@ -1322,13 +1799,13 @@ export function analyzeSentenceHeatmap(text, style = 'chat') {
       if (aiHits >= 2 || hasRoboticStarter || (aiHits >= 1 && hasEmDash)) {
         tier = 'high';
         reason = 'High AI lexical/structural signature';
-      } else if (aiHits === 1 || hasEmDash || (wc >= 17 && wc <= 22)) {
+      } else if (aiHits === 1 || hasEmDash || isUniformNeighbor) {
         tier = 'moderate';
-        reason = wc >= 17 && wc <= 22 ? `Uniform LLM sentence length (${wc}w)` : 'Moderate AI phrasing / punctuation';
+        reason = isUniformNeighbor ? `Uniform consecutive sentence length (${wc}w)` : 'Moderate AI phrasing / punctuation';
       }
 
       items.push({
-        text: s,
+        text: displaySent,
         wordCount: wc,
         tier,
         reason,
@@ -1341,7 +1818,7 @@ export function analyzeSentenceHeatmap(text, style = 'chat') {
 }
 
 /**
- * Flesch-Kincaid Grade Level + Multi-Detector Bypass Radar (GPTZero, Turnitin AI, Originality.ai, Copyleaks).
+ * Flesch-Kincaid Grade Level + Multi-Detector Bypass Radar (GPTZero, Turnitin AI, Originality.ai, Pangram Labs, Copyleaks).
  */
 export function computeReadabilityAndDetectors(text, rawAIScore, burstinessCVStr, lexicalDiversityTTR, emDashCount) {
   const words = (text || '').match(/\b[a-zA-Z'-]+\b/g) || [];
@@ -1367,6 +1844,7 @@ export function computeReadabilityAndDetectors(text, rawAIScore, burstinessCVStr
   const gptZeroHuman = Math.min(99, Math.max(2, Math.round(100 - rawAIScore * 0.85 + (cv >= 0.38 ? 8 : -6))));
   const turnitinHuman = Math.min(99, Math.max(2, Math.round(100 - rawAIScore * 0.92 - emDashCount * 2)));
   const originalityHuman = Math.min(99, Math.max(2, Math.round(100 - rawAIScore * 0.95 + (lexicalDiversityTTR > 68 ? 5 : -4))));
+  const pangramHuman = Math.min(99, Math.max(2, Math.round(100 - rawAIScore * 0.9 + (lexicalDiversityTTR > 66 && cv >= 0.36 ? 6 : -3))));
   const copyleaksHuman = Math.min(99, Math.max(2, Math.round(100 - rawAIScore * 0.88 + (cv >= 0.35 ? 5 : 0))));
 
   return {
@@ -1383,6 +1861,7 @@ export function computeReadabilityAndDetectors(text, rawAIScore, burstinessCVStr
       { name: 'GPTZero', humanPct: gptZeroHuman, focus: 'Burstiness & Perplexity' },
       { name: 'Turnitin AI', humanPct: turnitinHuman, focus: 'Academic Syntax & Transitions' },
       { name: 'Originality.ai', humanPct: originalityHuman, focus: 'Token Entropy & Clichés' },
+      { name: 'Pangram Labs', humanPct: pangramHuman, focus: 'MoE Low-FPR Token Classification' },
       { name: 'Copyleaks', humanPct: copyleaksHuman, focus: 'N-Gram Cadence' },
     ],
   };

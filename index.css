@@ -698,18 +698,19 @@ svg {
 .pattern-highlight[data-category="tone"] { background: var(--highlight-tone); border-bottom-color: #E67E22; }
 .pattern-highlight[data-category="flow"] { background: var(--highlight-flow); border-bottom-color: #1ABC9C; }
 .pattern-highlight[data-category="hedging"] { background: var(--highlight-hedging); border-bottom-color: #F39C12; }
-.pattern-highlight:hover { filter: brightness(0.9); }
-[data-theme='dark'] .pattern-highlight:hover { filter: brightness(1.2); }
+.pattern-highlight:hover, .pattern-highlight.is-hovered { filter: brightness(0.9); }
+[data-theme='dark'] .pattern-highlight:hover, [data-theme='dark'] .pattern-highlight.is-hovered { filter: brightness(1.2); }
 
 .highlight-tooltip {
-  position: absolute;
+  position: fixed;
   background: var(--bg-surface-elevated);
   border: 1px solid var(--border);
   box-shadow: var(--shadow-lg);
   border-radius: var(--radius-md);
   padding: var(--sp-3);
   max-width: 280px;
-  z-index: 10;
+  z-index: 1100;
+  pointer-events: auto;
   font-family: var(--font-ui);
   font-size: 13px;
   line-height: 1.4;

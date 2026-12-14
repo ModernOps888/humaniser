@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
+import { analyse } from '../js/detector.js';
 import { quickFix, DEEP_REWRITE_MODELS } from '../js/humaniser.js';
 import {
   transformHumaniser,
@@ -253,8 +254,44 @@ test('Visual Word Diff, Sentence Heatmap, and Multi-Detector Radar return valid 
   assert.ok(heatmap.length >= 6 && heatmap.every((h) => ['high', 'moderate', 'human'].includes(h.tier)));
   const afterStats = analyzeAIProbabilities(out.text, 'chat');
   const radar = computeReadabilityAndDetectors(out.text, afterStats.rawAIScore, afterStats.burstinessCV, afterStats.lexicalDiversityTTR, afterStats.emDashCount);
-  assert.equal(radar.detectors.length, 4);
+  assert.equal(radar.detectors.length, 5);
   assert.ok(Number.isFinite(radar.fkGrade));
+});
+
+console.log('v2.6 Regression Fixes (Word Diff, Detector Offsets, Em-Dash Guard, Security)');
+test('computeWordLevelDiff handles large single paragraph (>500 words) without stack overflow', () => {
+  const bigBefore = Array.from({ length: 550 }, (_, i) => (i % 15 === 0 ? 'delve' : `word${i}`)).join(' ') + '.';
+  const bigAfter = Array.from({ length: 550 }, (_, i) => (i % 15 === 0 ? 'explore' : `word${i}`)).join(' ') + '.';
+  const diff = computeWordLevelDiff(bigBefore, bigAfter);
+  assert.ok(Array.isArray(diff) && diff.length > 0);
+  assert.equal(diff.filter((t) => t.type !== 'added').map((t) => t.text).join(''), bigBefore);
+  assert.equal(diff.filter((t) => t.type !== 'removed').map((t) => t.text).join(''), bigAfter);
+});
+test('detector.js resolves case-insensitive repetitive starter offsets, leading whitespace, and zero-word em-dashes', () => {
+  const text = '  The first sentence.  The second sentence.  The third sentence.';
+  const res = analyse(text);
+  const rep = res.patterns.filter((p) => p.message.includes('Repetitive sentence starter'));
+  assert.equal(rep.length, 3, 'Expected all 3 repetitive starter patterns');
+  for (const p of rep) {
+    assert.ok(p.start >= 0, `Invalid start offset: ${p.start}`);
+    assert.equal(text.slice(p.start, p.end).toLowerCase(), p.matchedText.toLowerCase());
+  }
+
+  const leadingFiller = '   That being said, we shipped it.';
+  const fillerRes = analyse(leadingFiller);
+  const fillerPattern = fillerRes.patterns.find((p) => p.message.includes('Redundant filler starter'));
+  assert.ok(fillerPattern, 'Expected filler starter pattern');
+  assert.equal(leadingFiller.slice(fillerPattern.start, fillerPattern.end), fillerPattern.matchedText);
+
+  const dashOnly = analyse('— — —');
+  assert.equal(dashOnly.stats.wordCount, 0);
+  assert.ok(Number.isFinite(dashOnly.score));
+});
+test('Stage 2 bold-colon bullet cleanup avoids injecting em-dashes when normalizeEmDashes is true', () => {
+  const md = '- **Speed:** Ship faster today.\n- **Safety:** Guard every route.';
+  const out = transformHumaniser(md, { style: 'chat', normalizeEmDashes: true }).text;
+  assert.ok(!out.includes('—'), `Unexpected em-dash in output: ${out}`);
+  assert.ok(out.includes('- Speed: Ship faster today.'), out);
 });
 
 console.log('README / code agreement');
@@ -278,13 +315,21 @@ test('index.html enforces strict CSP connect-src, no-referrer policy, and sessio
   assert.ok(html.includes('<meta name="referrer" content="no-referrer">'), 'Missing no-referrer meta tag');
   assert.ok(html.includes('id="api-storage-mode"') && html.includes('<option value="session" selected>'), 'Missing sessionStorage default selector');
 });
-test('app.js and highlighter.js eliminate unescaped innerHTML sinks in history, toast, legend, and tooltips', () => {
+test('app.js and highlighter.js eliminate innerHTML sinks and secure Gemini header + timeouts', () => {
   const appJs = readFileSync(join(ROOT, 'app.js'), 'utf8');
   const highlighterJs = readFileSync(join(ROOT, 'js', 'highlighter.js'), 'utf8');
+  const humaniserJs = readFileSync(join(ROOT, 'js', 'humaniser.js'), 'utf8');
   assert.ok(!appJs.includes('toast.innerHTML'), 'showToast must use textContent, not innerHTML');
   assert.ok(!appJs.includes('div.innerHTML ='), 'openHistory must construct DOM nodes safely without div.innerHTML');
   assert.ok(!appJs.includes('item.innerHTML ='), 'legendItems must construct DOM nodes safely without item.innerHTML');
-  assert.ok(highlighterJs.includes('const safeCategory = escapeHtml(') && highlighterJs.includes('const safeMessage = escapeHtml('), 'highlighter.js tooltip must escape category/message/suggestion');
+  assert.ok(!/\.innerHTML\b/.test(highlighterJs), 'highlighter.js must not use innerHTML');
+  assert.ok(!humaniserJs.includes('?key='), 'Gemini API key must not be sent in URL query string');
+  assert.ok(humaniserJs.includes("'x-goog-api-key'") && humaniserJs.includes('AbortSignal.timeout(30000)'));
+});
+test('README.md has zero em-dashes and zero en-dashes', () => {
+  const readme = readFileSync(join(ROOT, 'README.md'), 'utf8');
+  assert.equal((readme.match(/\u2014/g) || []).length, 0, 'README.md contains em-dash');
+  assert.equal((readme.match(/\u2013/g) || []).length, 0, 'README.md contains en-dash');
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

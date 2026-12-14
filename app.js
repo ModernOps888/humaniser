@@ -209,10 +209,12 @@ try {
     const text = textarea.value;
     const hasText = text.trim().length > 0;
     btnAnalyse.disabled = !hasText;
+    btnQuickFix.disabled = !hasText;
+    btnDeepRewrite.disabled = !hasText;
+    currentAnalysis = null;
     
     // Clear highlights on edit to avoid misalignment
     clearHighlights(highlightLayer);
-    btnQuickFix.disabled = true;
     
     // Auto analyse debounce (+ auto-humanise when enabled)
     clearTimeout(textarea._analyseTimeout);
@@ -552,13 +554,21 @@ try {
   });
   
   btnClear.addEventListener('click', () => {
+    clearTimeout(textarea._analyseTimeout);
     textarea.value = '';
+    currentAnalysis = null;
+    variationSeed = 0;
+    btnVariation.textContent = '↻ Variation v1';
     lastOutput = '';
     lastChangedTerms = [];
     lastProtectedCount = 0;
     renderOutput();
     outputMetrics.textContent = '';
     if (detectorRadar) detectorRadar.textContent = '';
+    const legendBar = document.getElementById('legend-bar');
+    const legendItems = document.getElementById('legend-items');
+    if (legendBar) legendBar.style.display = 'none';
+    if (legendItems) legendItems.replaceChildren();
     clearHighlights(highlightLayer);
     gauge.update(0);
     btnAnalyse.disabled = true;
@@ -572,9 +582,13 @@ try {
     patternCount.textContent = '';
   });
   
-  btnCopy.addEventListener('click', () => {
-    navigator.clipboard.writeText(lastOutput);
-    showToast('Copied to clipboard!');
+  btnCopy.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(lastOutput);
+      showToast('Copied to clipboard!');
+    } catch {
+      showToast('Failed to copy to clipboard', 'error');
+    }
   });
   
   btnDownload.addEventListener('click', () => {
@@ -696,11 +710,22 @@ try {
           showToast('Entry removed', 'info');
         });
         div.addEventListener('click', () => {
+          clearTimeout(textarea._analyseTimeout);
           textarea.value = e.originalText || '';
           lastOutput = e.humanisedText || '';
           lastChangedTerms = [];
+          const hasText = textarea.value.trim().length > 0;
+          btnAnalyse.disabled = !hasText;
+          btnQuickFix.disabled = !hasText;
+          btnDeepRewrite.disabled = !hasText;
+          if (hasText) {
+            performAnalysis();
+          } else {
+            currentAnalysis = null;
+            clearHighlights(highlightLayer);
+          }
           renderOutput();
-          textarea.dispatchEvent(new Event('input'));
+          renderMetrics(textarea.value, lastOutput);
           closeHistory();
         });
         list.appendChild(div);
@@ -734,8 +759,9 @@ try {
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       settingsModal.style.display = 'none';
-      historyPanel.classList.remove('open');
-      historyBackdrop.style.display = 'none';
+      if (historyPanel.classList.contains('open')) {
+        closeHistory();
+      }
     } else if (e.ctrlKey && e.key === 'Enter') {
       if (e.shiftKey) {
         if (!btnQuickFix.disabled) btnQuickFix.click();

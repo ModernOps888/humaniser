@@ -37,11 +37,34 @@ function styleLabel(style) {
 
 /** Model IDs used by Deep Rewrite, per provider. Keep README.md in sync. */
 export const DEEP_REWRITE_MODELS = {
-  openai: 'gpt-4o-mini',
-  gemini: 'gemini-2.5-flash',
+  openai: 'gpt-6-luna',
+  gemini: 'gemini-3.8-flash',
   anthropic: 'claude-haiku-5-5',
-  deepseek: 'deepseek-chat',
+  deepseek: 'deepseek-v4-pro',
 };
+
+async function fetchJsonWithTimeout(url, options, providerLabel) {
+  const response = await fetch(url, {
+    ...options,
+    signal: AbortSignal.timeout(30000),
+  });
+  const rawBody = await response.text();
+  let data = null;
+  if (rawBody) {
+    try {
+      data = JSON.parse(rawBody);
+    } catch {
+      if (!response.ok) {
+        throw new Error(`${providerLabel} API error (${response.status}): ${rawBody.slice(0, 200)}`);
+      }
+      throw new Error(`${providerLabel} returned non-JSON response`);
+    }
+  }
+  if (!response.ok) {
+    throw new Error(data?.error?.message || `${providerLabel} API error (${response.status})`);
+  }
+  return data || {};
+}
 
 /**
  * Deep Rewrite using the user's own API key (OpenAI, Gemini, Anthropic or DeepSeek).
@@ -51,122 +74,107 @@ export async function deepRewrite(text, apiKey, style = 'chat', provider = 'open
     return { text, error: "Missing text or API key" };
   }
 
-  const systemPrompt = `You are a skilled human editor. Rewrite the following text to sound completely natural and human-written. 
+  const systemPrompt = `You are a skilled human editor. Rewrite the following text to sound completely natural and human-written.
 
 Rules:
 - Preserve the original meaning and key information
 - Use contractions naturally (don't, it's, they're)
-- Vary sentence length — mix short punchy sentences with longer ones
+- Vary sentence length by mixing short, direct sentences with longer ones
 - Avoid AI cliché words: delve, crucial, landscape, leverage, utilize, robust, seamless, etc.
 - Use concrete, specific language instead of vague buzzwords
-- Add natural imperfections — the occasional dash, parenthetical, or informal aside
+- Use natural phrasing, occasional parentheticals, or informal asides where appropriate (avoid AI-style em-dashes)
 - Match this writing style: ${styleLabel(style)}
 - Don't add disclaimers or notes about what you changed
 - Just output the rewritten text, nothing else`;
 
   try {
     if (provider === 'openai') {
-      const response = await fetch('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${apiKey}`
-        },
-        body: JSON.stringify({
-          model: DEEP_REWRITE_MODELS.openai,
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: text }
-          ]
-        })
-      });
-
-      if (!response.ok) {
-        const err = await response.json();
-        throw new Error(err.error?.message || 'OpenAI API error');
-      }
-
-      const data = await response.json();
-      return { text: data.choices[0].message.content.trim() };
-      
-    } else if (provider === 'gemini') {
-      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${DEEP_REWRITE_MODELS.gemini}:generateContent?key=${apiKey}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          systemInstruction: {
-            parts: [{ text: systemPrompt }]
+      const data = await fetchJsonWithTimeout(
+        'https://api.openai.com/v1/chat/completions',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${apiKey}`,
           },
-          contents: [{
-            parts: [{ text: text }]
-          }]
-        })
-      });
-
-      if (!response.ok) {
-        const err = await response.json();
-        throw new Error(err.error?.message || 'Gemini API error');
-      }
-
-      const data = await response.json();
+          body: JSON.stringify({
+            model: DEEP_REWRITE_MODELS.openai,
+            messages: [
+              { role: 'system', content: systemPrompt },
+              { role: 'user', content: text },
+            ],
+          }),
+        },
+        'OpenAI'
+      );
+      return { text: (data.choices?.[0]?.message?.content || text).trim() };
+    } else if (provider === 'gemini') {
+      const data = await fetchJsonWithTimeout(
+        `https://generativelanguage.googleapis.com/v1beta/models/${DEEP_REWRITE_MODELS.gemini}:generateContent`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
+          },
+          body: JSON.stringify({
+            systemInstruction: {
+              parts: [{ text: systemPrompt }],
+            },
+            contents: [{
+              parts: [{ text: text }],
+            }],
+          }),
+        },
+        'Gemini'
+      );
       const rewritten = data.candidates?.[0]?.content?.parts?.[0]?.text || text;
       return { text: rewritten.trim() };
-
     } else if (provider === 'anthropic') {
-      const response = await fetch('https://api.anthropic.com/v1/messages', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-api-key': apiKey,
-          'anthropic-version': '2023-06-01',
-          // Required for direct browser (CORS) access to the Messages API.
-          'anthropic-dangerous-direct-browser-access': 'true'
+      const data = await fetchJsonWithTimeout(
+        'https://api.anthropic.com/v1/messages',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-api-key': apiKey,
+            'anthropic-version': '2023-06-01',
+            // Required for direct browser (CORS) access to the Messages API.
+            'anthropic-dangerous-direct-browser-access': 'true',
+          },
+          body: JSON.stringify({
+            model: DEEP_REWRITE_MODELS.anthropic,
+            max_tokens: 2048,
+            system: systemPrompt,
+            messages: [
+              { role: 'user', content: text },
+            ],
+          }),
         },
-        body: JSON.stringify({
-          model: DEEP_REWRITE_MODELS.anthropic,
-          max_tokens: 2048,
-          system: systemPrompt,
-          messages: [
-            { role: 'user', content: text }
-          ]
-        })
-      });
-
-      if (!response.ok) {
-        const err = await response.json();
-        throw new Error(err.error?.message || 'Anthropic API error');
-      }
-
-      const data = await response.json();
+        'Anthropic'
+      );
       const content = data.content?.map(c => c.text).join('') || text;
       return { text: content.trim() };
-
     } else if (provider === 'deepseek') {
-      const response = await fetch('https://api.deepseek.com/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${apiKey}`
+      const data = await fetchJsonWithTimeout(
+        'https://api.deepseek.com/chat/completions',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${apiKey}`,
+          },
+          body: JSON.stringify({
+            model: DEEP_REWRITE_MODELS.deepseek,
+            messages: [
+              { role: 'system', content: systemPrompt },
+              { role: 'user', content: text },
+            ],
+          }),
         },
-        body: JSON.stringify({
-          model: DEEP_REWRITE_MODELS.deepseek,
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: text }
-          ]
-        })
-      });
-
-      if (!response.ok) {
-        const err = await response.json();
-        throw new Error(err.error?.message || 'DeepSeek API error');
-      }
-
-      const data = await response.json();
-      return { text: data.choices[0].message.content.trim() };
-
+        'DeepSeek'
+      );
+      return { text: (data.choices?.[0]?.message?.content || text).trim() };
     } else {
       return { text, error: "Unknown provider" };
     }

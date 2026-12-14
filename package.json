@@ -1,11 +1,11 @@
 {
   "name": "humaniser",
-  "version": "2.5.0",
-  "description": "Zero-dependency, 100% client-side AI Text Humanizer & 5-Pillar Detector (v2.5 Studio)",
+  "version": "2.6.0",
+  "description": "Zero-dependency, 100% client-side AI Text Humanizer & 5-Pillar Detector (v2.6 Studio)",
   "type": "module",
   "main": "js/workbench.js",
   "scripts": {
-    "start": "npx --yes serve . -l 3000",
+    "start": "node -e \"import('node:http').then(({default:h})=>import('node:fs').then(f=>import('node:path').then(p=>{const m={'.html':'text/html','.css':'text/css','.js':'application/javascript','.jpg':'image/jpeg','.svg':'image/svg+xml','.json':'application/json'};h.createServer((q,s)=>{const u=q.url.split('?')[0]==='/'?'/index.html':q.url.split('?')[0];const fp=p.resolve('.',u.slice(1));if(!fp.startsWith(p.resolve('.'))||!f.existsSync(fp)){s.writeHead(404);return s.end('Not found');}s.writeHead(200,{'Content-Type':m[p.extname(fp)]||'application/octet-stream'});f.createReadStream(fp).pipe(s);}).listen(3000,'127.0.0.1',()=>console.log('Serving http://127.0.0.1:3000'));})))\"",
     "test": "node tests/regression.mjs"
   },
   "repository": {

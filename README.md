@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ModernOps888/humaniser/releases/tag/v2.6.0"><img src="https://img.shields.io/badge/release-v2.6.0-10b981" alt="Release v2.6.0" /></a>
+  <a href="https://github.com/ModernOps888/humaniser/releases/tag/v2.6.1"><img src="https://img.shields.io/badge/release-v2.6.1-10b981" alt="Release v2.6.1" /></a>
   <img src="https://img.shields.io/badge/tests-33_passed-brightgreen" alt="Tests Passed" />
   <img src="https://img.shields.io/badge/dependencies-zero-brightgreen" alt="Zero Dependencies" />
   <img src="https://img.shields.io/badge/voice_modes-6-00f0ff" alt="6 Voice Modes" />
@@ -137,7 +137,7 @@ Then open [http://127.0.0.1:3000](http://127.0.0.1:3000). There is no build step
 
 ---
 
-## What's New in v2.6.0 (Pipeline Sync, Security & Stability Release)
+## What's New in v2.6.1 (Pipeline Sync, Security & Stability Release)
 
 - **v2.6 Dictionary & Pipeline Sync (`js/workbench-data.js`, `js/workbench.js`)**: Expanded to **603** AI words, **211** multi-word phrases (including Late-2026 conversational tells), **153** scholarly overrides, **110** protected methodology terms, **48** collocation shield patterns across **19** domain groups, **112** UK/US spelling pairs, HTML/JSX/XML/CLI/file-path protection, and a Non-English Sentence Shield.
 - **Bounded Linear-Space Word Diff (`computeWordLevelDiff`)**: Replaced recursive paragraph fallback on single oversized paragraphs with bounded Myers O(ND) diff (`myersTokenDiff` / `boundedLinearDiff`), eliminating stack overflow crashes on large single-paragraph inputs.

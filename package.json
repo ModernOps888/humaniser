@@ -1,6 +1,6 @@
 {
   "name": "humaniser",
-  "version": "2.6.0",
+  "version": "2.6.1",
   "description": "Zero-dependency, 100% client-side AI Text Humanizer & 5-Pillar Detector (v2.6 Studio)",
   "type": "module",
   "main": "js/workbench.js",

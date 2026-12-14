@@ -138,7 +138,7 @@ Rules:
           headers: {
             'Content-Type': 'application/json',
             'x-api-key': apiKey,
-            'anthropic-version': '2023-06-01',
+            'anthropic-version': '2026-10-21',
             // Required for direct browser (CORS) access to the Messages API.
             'anthropic-dangerous-direct-browser-access': 'true',
           },

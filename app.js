@@ -81,6 +81,7 @@ try {
   const statSentences = document.getElementById('stat-sentences');
   const statReading = document.getElementById('stat-reading');
   const statPassive = document.getElementById('stat-passive');
+  const scoreLabel = document.getElementById('score-label');
   const patternCount = document.getElementById('pattern-count');
 
   const styleSelect = document.getElementById('style-select');
@@ -110,6 +111,24 @@ try {
   let lastChangedTerms = [];      // terms inserted by the last Quick Fix
   let lastProtectedCount = 0;     // citations/LaTeX/code/collocations shielded
   const gauge = createGauge(document.getElementById('gauge-container'));
+
+  const getAnalyseOptions = () => ({
+    mode: styleSelect ? styleSelect.value : 'chat',
+    protectAcademicCitations: optProtectCitations ? optProtectCitations.checked : true,
+  });
+
+  const getScoreSummary = (score) => {
+    if (score <= 30) return 'Heavy AI patterns';
+    if (score <= 60) return 'Mixed AI & human style';
+    if (score <= 80) return 'Mostly natural prose';
+    return 'Clean, natural prose';
+  };
+
+  const updateScoreLabel = (score, prefix = '') => {
+    if (!scoreLabel) return;
+    const summary = getScoreSummary(score);
+    scoreLabel.textContent = prefix ? `${prefix}: ${summary} (${score}/100)` : `${summary} (${score}/100)`;
+  };
   
   // Theme Setup
   const applyTheme = (theme) => {
@@ -215,6 +234,10 @@ try {
     
     // Clear highlights on edit to avoid misalignment
     clearHighlights(highlightLayer);
+    if (!hasText) {
+      if (scoreLabel) scoreLabel.textContent = 'Paste your text to begin';
+      patternCount.textContent = '';
+    }
     
     // Auto analyse debounce (+ auto-humanise when enabled)
     clearTimeout(textarea._analyseTimeout);
@@ -231,8 +254,9 @@ try {
     const text = textarea.value;
     if (!text.trim()) return;
     
-    currentAnalysis = analyse(text);
+    currentAnalysis = analyse(text, getAnalyseOptions());
     gauge.update(currentAnalysis.score);
+    updateScoreLabel(currentAnalysis.score);
     
     const s = currentAnalysis.stats;
     statWords.textContent = s.wordCount;
@@ -417,7 +441,8 @@ try {
   const runQuickFix = ({ quiet = false } = {}) => {
     const input = textarea.value;
     if (!input.trim()) return;
-    if (!currentAnalysis) currentAnalysis = analyse(input);
+    const analyseOpts = getAnalyseOptions();
+    if (!currentAnalysis) currentAnalysis = analyse(input, analyseOpts);
     const style = styleSelect.value;
     const result = quickFix(input, currentAnalysis.patterns, style, getQuickFixOptions());
     lastOutput = result.text || '';
@@ -427,8 +452,9 @@ try {
     renderMetrics(input, lastOutput);
     btnVariation.disabled = false;
     
-    const newScore = analyse(lastOutput).score;
+    const newScore = analyse(lastOutput, analyseOpts).score;
     gauge.update(newScore);
+    updateScoreLabel(newScore, 'After Quick Fix');
     if (!quiet) {
       saveEntry({ originalText: input, humanisedText: lastOutput, originalScore: currentAnalysis.score, humanisedScore: newScore, mode: 'Quick Fix', style });
       const n = result.changeCount || 0;
@@ -509,7 +535,13 @@ try {
   [styleSelect, intensitySelect, dialectSelect, optStripWrappers, optEmDash, optContractions, optProtectCitations]
     .filter(Boolean)
     .forEach((el) => {
-      el.addEventListener('change', () => { if (optAuto.checked && textarea.value.trim()) runQuickFix({ quiet: true }); });
+      el.addEventListener('change', () => {
+        if (!textarea.value.trim()) return;
+        if (el === styleSelect || el === optProtectCitations) {
+          performAnalysis();
+        }
+        if (optAuto.checked) runQuickFix({ quiet: true });
+      });
     });
   optAuto.addEventListener('change', () => { if (optAuto.checked && textarea.value.trim()) runQuickFix({ quiet: true }); });
   
@@ -534,9 +566,10 @@ try {
       renderOutput();
       renderMetrics(textarea.value, lastOutput);
       
-      const newAnalysis = analyse(outputStr);
+      const newAnalysis = analyse(outputStr, getAnalyseOptions());
       const newScore = newAnalysis.score;
       gauge.update(newScore);
+      updateScoreLabel(newScore, 'After Deep Rewrite');
       saveEntry({ originalText: textarea.value, humanisedText: outputStr, originalScore: currentAnalysis ? currentAnalysis.score : 0, humanisedScore: newScore, mode: 'Deep Rewrite', style });
       showToast('Deep rewrite complete!');
     } catch (e) {
@@ -583,6 +616,7 @@ try {
     statSentences.textContent = '0';
     statReading.textContent = '—';
     statPassive.textContent = '0%';
+    if (scoreLabel) scoreLabel.textContent = 'Paste your text to begin';
     patternCount.textContent = '';
   });
   
@@ -727,6 +761,7 @@ try {
           } else {
             currentAnalysis = null;
             clearHighlights(highlightLayer);
+            if (scoreLabel) scoreLabel.textContent = 'Paste your text to begin';
           }
           renderOutput();
           renderMetrics(textarea.value, lastOutput);

@@ -283,7 +283,7 @@ const AI_CHAT_PREAMBLE_REGEX =
   /^\s*(?:(?:certainly|sure(?:\s+thing)?(?:,\s*i\s+can\s+help[^!.\n]*)?|of\s+course|absolutely|great\s+question|good\s+question|happy\s+to\s+help|glad\s+to\s+help|gladly|no\s+problem|got\s+it|understood)[!,.—–-]*\s+(?:here(?:'s|\s+is|\s+are)|below\s+(?:is|are)|i(?:'ve|\s+have))[^\n:]*[:\n]\s*|(?:here(?:'s|\s+is)|below\s+is)\s+(?:a|an|the|your)(?:\s+[A-Za-z-]+,?)?\s+(?:[A-Za-z-]+,?\s+){0,3}(?:revised|rewritten|polished|updated|improved|refined|draft|drafted|comprehensive|concise|clear|quick|short|brief|professional|friendly|formal|breakdown|summary|overview|version|response|reply|email|essay|article|report|memo|update|post|message|letter|template|outline|bio|guide)[^\n:]{0,80}:\s*\n+)/i;
 
 const AI_CHAT_POSTAMBLE_REGEX =
-  /(?:\n+[ \t]*(?:---+|\*\*\*+)[ \t]*)?\n+[ \t]*(?:(?:please\s+|just\s+)?let\s+me\s+know\s+if\s+you(?:'d|\s+would|\s+want|\s+need)\s+(?:like\s+)?(?:me\s+to|any\s+(?:further\s+)?(?:tweaks|changes|edits|adjustments|revisions)|a\s+(?:shorter|longer|more))|[^\n]{0,140}(?:\bwant\s+me\s+to\s+(?:tweak|adjust|shorten|expand|tailor|rewrite|make|turn|draft)|adjust\s+the\s+tone|tweak\s+the\s+tone)[^\n]{0,100}|feel\s+free\s+to\s+ask\s+if|(?:i\s+)?hope\s+this\s+helps|if\s+you(?:'d\s+like|\s+would\s+like|\s+want|\s+need)\s+(?:me\s+to|any\s+(?:further\s+)?(?:tweaks|changes|edits|adjustments|revisions))|would\s+you\s+like\s+me\s+to|happy\s+to\s+(?:tweak|adjust|refine|tailor|shorten|expand)\b)[^\n]*$/i;
+  /(?:(?:\n+[ \t]*(?:---+|\*\*\*+)[ \t]*)?\n+[ \t]*|(?<=[.!?])[ \t]+)(?:(?:please\s+|just\s+)?let\s+me\s+know\s+if\s+you(?:'d|\s+would|\s+want|\s+need)\s+(?:like\s+)?(?:me\s+to|any\s+(?:further\s+)?(?:tweaks|changes|edits|adjustments|revisions)|a\s+(?:shorter|longer|more))|[^.!?\n]{0,140}(?:\bwant\s+me\s+to\s+(?:tweak|adjust|shorten|expand|tailor|rewrite|make|turn|draft)|adjust\s+the\s+tone|tweak\s+the\s+tone)[^\n]{0,100}|feel\s+free\s+to\s+ask\s+if|(?:i\s+)?hope\s+this\s+helps|if\s+you(?:'d\s+like|\s+would\s+like|\s+want|\s+need)\s+(?:me\s+to|any\s+(?:further\s+)?(?:tweaks|changes|edits|adjustments|revisions))|would\s+you\s+like\s+me\s+to|happy\s+to\s+(?:tweak|adjust|refine|tailor|shorten|expand)\b)[^\n]*\s*$/i;
 
 // ── Detector (site's analyzeAIProbabilities v2.6) ──
 export function analyzeAIProbabilities(text, style = 'chat', protectAcademicCitations = true, intensity = 'balanced') {
@@ -630,6 +630,7 @@ export function fixEnglishArticlesAndGrammar(input) {
       allowedReduplications.has(word.toLowerCase()) ? full : word
     )
     .replace(/\binto[ \t]+to\b/gi, 'into')
+    .replace(/\b([Aa])[ \t]+(many|countless|numerous|several|lots of)\b(?![-])/g, (_, art, quant) => matchCase(art, quant))
     .replace(/\bas[ \t]+a[ \t]+(proves|shows|demonstrates|reflects|highlights)\b/gi, '$1');
 
   return out;
@@ -1096,6 +1097,25 @@ export function transformHumaniser(text, opts = {}, ...legacyArgs) {
     }
   });
 
+  // Stage 4.5: Quantifier slot guards for "a myriad <noun>" and "a plethora <noun>" (missing "of")
+  currentText = currentText.replace(/\ba[ \t]+myriad\b(?![ \t]+of\b)/gi, (m) => {
+    replacementsCount++;
+    const pool = style === 'academic' ? ['numerous', 'multiple', 'several'] : ['many', 'countless', 'numerous'];
+    const repl = pickUniqueAlternative(pool, style, variationSeed, occurrenceCounter++, usedReplacements);
+    if (repl && !changedTerms.includes(repl)) changedTerms.push(repl);
+    return matchCase(m, repl);
+  });
+  currentText = currentText.replace(
+    /\ba[ \t]+plethora(?=[ \t]+[A-Za-z])(?![ \t]+(?:of|in|on|at|for|with|from|to|by)\b)/gi,
+    (m) => {
+      replacementsCount++;
+      const pool = style === 'academic' ? ['numerous', 'an abundance of', 'a broad array of'] : ['many', 'plenty of', 'numerous'];
+      const repl = pickUniqueAlternative(pool, style, variationSeed, occurrenceCounter++, usedReplacements);
+      if (repl && !changedTerms.includes(repl)) changedTerms.push(repl);
+      return matchCase(m, repl);
+    }
+  );
+
   // Stage 5: Single-word AI vocabulary replacements (with POS-slot, modifier & neighbor-collision guards)
   const pureBaseVerbs = new Set([
     'delve', 'leverage', 'utilize', 'utilise', 'facilitate', 'streamline', 'underscore', 'foster',
@@ -1133,7 +1153,25 @@ export function transformHumaniser(text, opts = {}, ...legacyArgs) {
   const NAVIGATE_TO = /^[ \t]+(?:to|into|through|back)\b/i;
   const NAVIGATE_BETWEEN = /^[ \t]+between\b/i;
   const INFO_OBJECT = /^[ \t]+(?:[A-Za-z'’-]+[ \t]+){0,2}(?:insights?|data|knowledge|information|answers?|findings|intelligence)\b/i;
+  const DELVE_PREP_AHEAD = /^[ \t]+(?:[A-Za-z-]+[ \t]+){0,2}(?:into|in|through)\b/i;
+  const CLAUSE_END_PUNCT = /^[ \t]*(?:[.!?;:,)\]}]|$)/;
   const modifierPools = {
+    delve: [
+      { test: (_p, after) => DELVE_PREP_AHEAD.test(after), pool: style === 'academic' ? ['probe', 'inquire', 'look'] : ['look', 'dig', 'probe'] },
+      { test: (_p, after) => CLAUSE_END_PUNCT.test(after), pool: ['explore', 'investigate', 'probe'] },
+    ],
+    delves: [
+      { test: (_p, after) => DELVE_PREP_AHEAD.test(after), pool: style === 'academic' ? ['probes', 'inquires', 'looks'] : ['looks', 'digs', 'probes'] },
+      { test: (_p, after) => CLAUSE_END_PUNCT.test(after), pool: ['explores', 'investigates', 'probes'] },
+    ],
+    delving: [
+      { test: (_p, after) => DELVE_PREP_AHEAD.test(after), pool: style === 'academic' ? ['probing', 'inquiring', 'looking'] : ['looking', 'digging', 'probing'] },
+      { test: (_p, after) => CLAUSE_END_PUNCT.test(after), pool: ['exploring', 'investigating', 'probing'] },
+    ],
+    delved: [
+      { test: (_p, after) => DELVE_PREP_AHEAD.test(after), pool: style === 'academic' ? ['probed', 'inquired', 'looked'] : ['looked', 'dug', 'probed'] },
+      { test: (_p, after) => CLAUSE_END_PUNCT.test(after), pool: ['explored', 'investigated', 'probed'] },
+    ],
     landscape: [
       { test: (prev) => LANDSCAPE_BUSINESS_MODS.has(prev), pool: ['market', 'field', 'environment'] },
       { test: (prev) => LANDSCAPE_DIGITAL_MODS.has(prev), pool: ['world', 'space', 'environment'] },
@@ -1168,6 +1206,8 @@ export function transformHumaniser(text, opts = {}, ...legacyArgs) {
     unlocking: [{ test: (_p, after) => INFO_OBJECT.test(after), pool: ['gaining', 'getting', 'finding'] }],
   };
   const nominalDetSet = new Set(['a', 'an', 'the', 'my', 'your', 'our', 'their', 'his', 'its', 'no', 'every', 'each', 'another', 'this', 'that', 'these', 'those']);
+  const nominalPrepSet = new Set(['for', 'of', 'with', 'without', 'from', 'through', 'as', 'into', 'over', 'under', 'by', 'against', 'beyond', 'via']);
+  const nominalQuantSet = new Set(['more', 'less', 'much', 'little', 'some', 'any', 'enough', 'extra', 'additional', 'greater', 'maximum', 'minimum', 'zero', 'full', 'total', 'real']);
   const singularOnlyDetSet = new Set(['a', 'an', 'each', 'every', 'another', 'this', 'that']);
   const verbalAuxOrPronSet = new Set([
     'must', 'should', 'would', 'could', 'can', 'may', 'might', 'will', 'shall', 'do', 'does', 'did',
@@ -1217,7 +1257,8 @@ export function transformHumaniser(text, opts = {}, ...legacyArgs) {
           !verbalAuxOrPronSet.has(prevWord) &&
           prevWord !== 'to' &&
           prevWord !== 'not';
-        const isNominalSlot = nominalDetSet.has(prevWord) || isDetModNominal;
+        const isNominalSlot = nominalDetSet.has(prevWord) || nominalPrepSet.has(prevWord) || isDetModNominal;
+        const isPureVerbNominalSlot = isNominalSlot || nominalQuantSet.has(prevWord);
         const isVerbalSlot = isInfinitiveTo || verbalAuxOrPronSet.has(prevWord);
         const isAdjSlot = copulaOrIntensifierSet.has(prevWord);
         const followedByPrepOrPunct = /^(?:[.,;:!?)\]}"']|[ \t]+(?:of|in|on|at|for|with|from|by|to|into|over|under|between|among|across|through|during|before|after|without|within|that|which|who|whom|whose|where|when|and|or|but)\b|$)/i.test(
@@ -1243,7 +1284,7 @@ export function transformHumaniser(text, opts = {}, ...legacyArgs) {
               basePool = posRule.nominal;
             }
           }
-        } else if (pureBaseVerbs.has(word) && isNominalSlot) {
+        } else if (pureBaseVerbs.has(word) && isPureVerbNominalSlot) {
           return m;
         }
 

@@ -1,19 +1,29 @@
 @echo off
-title Humaniser v2.6 — Local Desktop Server
+setlocal
+title Humaniser v2.6 - Local Desktop Server
 echo ============================================================================
-echo   HUMANISER v2.6 — 100%% Client-Side AI Text Humanizer ^& Detector
-echo   Opening http://127.0.0.1:3000 in your default browser...
+echo   HUMANISER v2.6 - 100%% Client-Side AI Text Humanizer ^& Detector
 echo ============================================================================
-start http://127.0.0.1:3000
-where python >nul 2>nul
-if %ERRORLEVEL% EQU 0 (
-  python -m http.server 3000 --bind 127.0.0.1
-  goto :eof
-)
+
 where node >nul 2>nul
-if %ERRORLEVEL% EQU 0 (
-  npm start
-  goto :eof
-)
-echo Either Python 3 or Node.js is required to serve ES modules locally.
+if errorlevel 1 goto :try_python
+node --version >nul 2>nul
+if errorlevel 1 goto :try_python
+echo   Starting local Node.js server on http://127.0.0.1:3000 ...
+start "" /b cmd /c "timeout /t 1 /nobreak >nul & start http://127.0.0.1:3000"
+call npm start
+goto :eof
+
+:try_python
+where python >nul 2>nul
+if errorlevel 1 goto :no_runtime
+python --version >nul 2>nul
+if errorlevel 1 goto :no_runtime
+echo   Starting local Python HTTP server on http://127.0.0.1:3000 ...
+start "" /b cmd /c "timeout /t 1 /nobreak >nul & start http://127.0.0.1:3000"
+python -m http.server 3000 --bind 127.0.0.1
+goto :eof
+
+:no_runtime
+echo Either Node.js or Python 3 is required to serve ES modules locally.
 pause

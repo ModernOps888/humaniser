@@ -11,6 +11,7 @@ import {
   FILLER_STARTERS,
   PATTERN_CATEGORIES
 } from './patterns.js';
+import { ACADEMIC_METHODOLOGY_TERMS } from './workbench-data.js';
 
 const EDITORIAL_SUGGESTION_RE = /^(?:directly state|state directly|state positively|cut to the point|just state it|be specific|be creative|think differently|try restructuring|vary\b|use active|reduce\b|rewrite\b|rephrase\b|omit\b|delete\b)/i;
 
@@ -44,7 +45,7 @@ export function resolvePatternReplacement(suggestion, matchedText = '', patternS
   if (raw === '' || /^(?:remove(?:\s+completely)?|cut this)$/i.test(raw)) {
     return '';
   }
-  if (/(?:\.\*|\.\{\d)/.test(patternSource)) {
+  if (/(?:\.\*|\.\{\d|\[\^[^\]]+\]\{\d)/.test(patternSource)) {
     return null;
   }
   if (raw.includes('...') || /\bX\b/.test(raw)) {
@@ -180,11 +181,86 @@ function getVarianceStats(sentences) {
 }
 
 /**
+ * Masks non-prose regions (fenced code blocks, inline code, LaTeX math, HTML/JSX tags,
+ * URLs, emails, DOIs, arXiv IDs, CLI flags, file paths, and academic citations) with
+ * equal-length spaces while preserving line breaks so all character offsets stay exact.
+ * @param {string} text
+ * @param {boolean} [protectAcademicCitations=true]
+ * @returns {string}
+ */
+export function maskNonProse(text, protectAcademicCitations = true) {
+  if (!text) return '';
+  const maskSpan = (match) => match.replace(/[^\r\n]/g, ' ');
+  const maskTrimmed = (match) => {
+    const trimmed = match.replace(/[.,;:!?'"]+$/, '');
+    return maskSpan(trimmed) + match.slice(trimmed.length);
+  };
+
+  let masked = text;
+
+  // 1. Fenced Markdown code blocks
+  masked = masked.replace(/```[\s\S]*?```/g, maskSpan);
+
+  // 2. Inline Markdown code spans
+  masked = masked.replace(/`[^`\n]*`/g, maskSpan);
+
+  // 3. LaTeX Display & Inline Math (currency-safe)
+  masked = masked.replace(/\$\$[\s\S]*?\$\$/g, maskSpan);
+  masked = masked.replace(/\\\[[\s\S]*?\\\]/g, maskSpan);
+  masked = masked.replace(/\\\([\s\S]*?\\\)/g, maskSpan);
+  masked = masked.replace(
+    /(?<![\\$A-Za-z0-9])\$(?!\s)(?![0-9]+(?:[.,][0-9]+)*(?:[kmbKMB]|bn)?(?:[\s).,;:!?\u2014\u2013/-]|$))[^$\n]{1,120}?(?<!\s)\$(?![0-9$A-Za-z])/g,
+    maskSpan
+  );
+
+  // 4. HTML / JSX / XML tags
+  masked = masked.replace(/<\/?[A-Za-z][A-Za-z0-9:_-]*(?:\s+(?:"[^"\n]*"|'[^'\n]*'|[^>"'\n])*)?>/g, maskSpan);
+
+  // 5. URLs, www. domains, emails, DOIs, arXiv IDs, CLI flags & file paths
+  masked = masked.replace(/https?:\/\/(?:[^\s()<>]+|\([^\s()<>]*\))+/g, maskTrimmed);
+  masked = masked.replace(/\bwww\.[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?:\/(?:[^\s()<>]+|\([^\s()<>]*\))*)?/gi, maskTrimmed);
+  masked = masked.replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, maskSpan);
+  masked = masked.replace(/\bdoi:\s*10\.\d{4,9}\/[-._;()/:A-Za-z0-9]+/gi, maskTrimmed);
+  masked = masked.replace(/\barXiv:\d{4}\.\d{4,5}(?:v\d+)?\b/gi, maskSpan);
+  masked = masked.replace(/(?:^|(?<=[\s([{"']))(?:--[A-Za-z][A-Za-z0-9_-]*|-[A-Za-z0-9](?:=[A-Za-z0-9_./-]+)?\b)/g, maskSpan);
+  masked = masked.replace(
+    /(?:^|(?<=[\s([{"']))(?:\.{1,2}\/[A-Za-z0-9_./-]+|(?:\/[A-Za-z0-9_.-]+){2,}|[A-Za-z]:\\[A-Za-z0-9_.\\-]+|[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]+\.[A-Za-z0-9]{1,6})(?=$|[\s)\]}.,;:!?'"])/g,
+    maskSpan
+  );
+
+  // 6. Academic citations & attributed verbatim quotes
+  if (protectAcademicCitations) {
+    masked = masked.replace(
+      /"[^"\n]{8,280}"[ \t]*(?:\([A-Z][A-Za-z'\u2019\s&.,;\u2013-]{0,140}\b(?:18|19|20)\d{2}[a-z]?[^)\n]{0,80}\)|\[\d+(?:[ \t]*[,\u2013-][ \t]*\d+)*\])/g,
+      maskSpan
+    );
+    masked = masked.replace(
+      /\([ \t]*(?:(?:see|cf\.|e\.g\.|i\.e\.)[,\s]+)?[A-Z][A-Za-z'\u2019\s&.,;\u2013-]{0,140}\b(?:18|19|20)\d{2}[a-z]?(?:[,;:\s]+(?:p|pp|vol|no|ch|sec|fig)s?\.?[ \t]*\d[\d\u2013-]*)*[ \t]*\)/g,
+      maskSpan
+    );
+    masked = masked.replace(/\((?:p|pp|vol|no|ch|sec|fig|eq)s?\.\s*\d+(?:[\u2013-]\d+)?\)/gi, maskSpan);
+    masked = masked.replace(/\[\d+(?:[ \t]*[,\u2013-][ \t]*\d+)*\]/g, maskSpan);
+  }
+
+  return masked;
+}
+
+/**
  * Analyzes the text against all known AI patterns.
  * @param {string} text
+ * @param {string|{mode?: string, style?: string, protectAcademicCitations?: boolean}} [opts]
  * @returns {{score: number, patterns: Array<Object>, stats: Object}}
  */
-export function analyse(text) {
+export function analyse(text, opts = {}) {
+  const mode = typeof opts === 'string' ? opts : (opts?.mode || opts?.style || '');
+  const isAcademicMode = mode === 'academic';
+  const isFormalOrTechMode = mode === 'academic' || mode === 'technical';
+  const protectAcademicCitations =
+    typeof opts === 'object' && opts !== null && 'protectAcademicCitations' in opts
+      ? Boolean(opts.protectAcademicCitations)
+      : true;
+  const scanText = maskNonProse(text || '', protectAcademicCitations);
+
   let patterns = [];
   let patternIdCounter = 0;
   
@@ -207,8 +283,11 @@ export function analyse(text) {
   // 1. Vocabulary Scan
   const wordsRegex = /\b([a-zA-Z]+(?:-[a-zA-Z]+)*)\b/g;
   let match;
-  while ((match = wordsRegex.exec(text)) !== null) {
+  while ((match = wordsRegex.exec(scanText)) !== null) {
     const word = match[1].toLowerCase();
+    if (isFormalOrTechMode && ACADEMIC_METHODOLOGY_TERMS.has(word)) {
+      continue;
+    }
     if (AI_WORDS.has(word)) {
       const data = AI_WORDS.get(word);
       const start = match.index;
@@ -223,13 +302,13 @@ export function analyse(text) {
   AI_PHRASES.forEach(phraseDef => {
     const regex = new RegExp(phraseDef.pattern.source, 'gi'); // clone regex
     let pMatch;
-    while ((pMatch = regex.exec(text)) !== null) {
+    while ((pMatch = regex.exec(scanText)) !== null) {
       const replacement = resolvePatternReplacement(phraseDef.suggestion, pMatch[0], phraseDef.pattern.source);
       addPattern('phrase', phraseDef.severity, pMatch.index, pMatch.index + pMatch[0].length, pMatch[0], phraseDef.message, phraseDef.suggestion, replacement);
     }
   });
 
-  const sentences = extractSentences(text);
+  const sentences = extractSentences(scanText);
   let totalTransitions = 0;
   let passiveCount = 0;
   const sentenceStarts = [];
@@ -273,21 +352,23 @@ export function analyse(text) {
     }
   });
 
-  // 4. Contraction Check
-  CONTRACTION_MAP.forEach((contracted, formal) => {
-    const regex = new RegExp(`\\b${formal}\\b`, 'gi');
-    let cMatch;
-    while ((cMatch = regex.exec(text)) !== null) {
-      const replacement = matchReplacementCase(cMatch[0], contracted);
-      addPattern('tone', 2, cMatch.index, cMatch.index + cMatch[0].length, cMatch[0], `Formal uncontracted phrase`, contracted, replacement);
-    }
-  });
+  // 4. Contraction Check (academic mode expects expanded forms like "do not", "cannot")
+  if (!isAcademicMode) {
+    CONTRACTION_MAP.forEach((contracted, formal) => {
+      const regex = new RegExp(`\\b${formal}\\b`, 'gi');
+      let cMatch;
+      while ((cMatch = regex.exec(scanText)) !== null) {
+        const replacement = matchReplacementCase(cMatch[0], contracted);
+        addPattern('tone', 2, cMatch.index, cMatch.index + cMatch[0].length, cMatch[0], `Formal uncontracted phrase`, contracted, replacement);
+      }
+    });
+  }
 
   // 5. Hedging Phrases
   HEDGING_PHRASES.forEach(hedge => {
     const regex = new RegExp(hedge.pattern.source, 'gi');
     let hMatch;
-    while ((hMatch = regex.exec(text)) !== null) {
+    while ((hMatch = regex.exec(scanText)) !== null) {
       const replacement = resolvePatternReplacement(hedge.suggestion, hMatch[0], hedge.pattern.source);
       addPattern('hedging', hedge.severity, hMatch.index, hMatch.index + hMatch[0].length, hMatch[0], `Excessive hedging`, hedge.suggestion, replacement);
     }
@@ -307,8 +388,11 @@ export function analyse(text) {
   // 8. Sentence length uniformity
   const { avg: avgSentenceLength, cv: sentenceLengthVariance } = getVarianceStats(sentences);
   if (sentenceLengthVariance > 0 && sentenceLengthVariance < 0.3 && sentences.length > 3) {
-    // Flag the whole text vaguely or just the first few
-    addPattern('structure', 5, 0, Math.min(100, text.length), text.substring(0, 100) + '...', `Highly uniform sentence length (CV: ${sentenceLengthVariance.toFixed(2)})`, 'Vary sentence length');
+    const firstSent = sentences[0];
+    const leadWs = firstSent.text.length - firstSent.text.trimStart().length;
+    const spanStart = firstSent.start + leadWs;
+    const spanEnd = Math.min(firstSent.end, spanStart + 100);
+    addPattern('structure', 5, spanStart, spanEnd, text.substring(spanStart, spanEnd) + '...', `Highly uniform sentence length (CV: ${sentenceLengthVariance.toFixed(2)})`, 'Vary sentence length');
   }
 
   // Calculate passive voice percent
@@ -322,8 +406,8 @@ export function analyse(text) {
   }
 
   // 10. Em-dash overuse
-  const dashMatches = text.match(/—|--/g);
-  const wordCount = getWordCount(text);
+  const dashMatches = scanText.match(/\u2014|--/g);
+  const wordCount = getWordCount(scanText);
   if (dashMatches && dashMatches.length > 0) {
     const ratio = wordCount > 0 ? dashMatches.length / (wordCount / 500) : dashMatches.length * 500;
     if (ratio > 2) {
@@ -355,11 +439,11 @@ export function analyse(text) {
 
   // Calculate stats for bonus points
   // Contraction rate approximation (contracted vs formal possibilities)
-  const formalMatches = Array.from(text.matchAll(/\b(do not|does not|cannot|it is)\b/gi)).length;
-  const contractedMatches = Array.from(text.matchAll(/\b(don't|doesn't|can't|it's)\b/gi)).length;
+  const formalMatches = Array.from(scanText.matchAll(/\b(do not|does not|cannot|it is)\b/gi)).length;
+  const contractedMatches = Array.from(scanText.matchAll(/\b(don't|doesn't|can't|it's)\b/gi)).length;
   const contractionRate = formalMatches + contractedMatches > 0 ? contractedMatches / (formalMatches + contractedMatches) : 1.0;
 
-  if (contractionRate > 0.5) score += 5;
+  if (!isAcademicMode && contractionRate > 0.5) score += 5;
   if (sentenceLengthVariance > 0.4) score += 5;
 
   score = Math.max(0, Math.min(100, Math.round(score)));

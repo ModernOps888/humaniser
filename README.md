@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/ModernOps888/humaniser/releases/tag/v2.6.1"><img src="https://img.shields.io/badge/release-v2.6.1-10b981" alt="Release v2.6.1" /></a>
-  <img src="https://img.shields.io/badge/tests-37_passed-brightgreen" alt="Tests Passed" />
+  <img src="https://img.shields.io/badge/tests-43_passed-brightgreen" alt="Tests Passed" />
   <img src="https://img.shields.io/badge/dependencies-zero-brightgreen" alt="Zero Dependencies" />
   <img src="https://img.shields.io/badge/voice_modes-6-00f0ff" alt="6 Voice Modes" />
   <img src="https://img.shields.io/badge/API-optional-blue" alt="API Optional" />

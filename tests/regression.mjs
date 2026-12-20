@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
-import { analyse, applyPatternFix, resolvePatternReplacement } from '../js/detector.js';
+import { analyse, applyPatternFix, maskNonProse, resolvePatternReplacement } from '../js/detector.js';
 import { quickFix, DEEP_REWRITE_MODELS } from '../js/humaniser.js';
 import {
   transformHumaniser,
@@ -385,6 +385,131 @@ test('package.json start script guards directory EISDIR, dotfiles, and sibling p
   assert.ok(startCmd.includes('r+p.sep'), 'start script must enforce trailing path.sep boundary');
   assert.ok(startCmd.includes("startsWith('.')"), 'start script must block dotfiles/dotdirs');
   assert.ok(startCmd.includes('isFile()'), 'start script must check statSync().isFile() to prevent EISDIR crash');
+});
+
+console.log('Phase-2 Polish Regressions (Detector Masking, Academic Mode, Postambles, Grammar, ReDoS, UX)');
+test('detector.js masks fenced code, inline code, URLs, emails, citations & LaTeX while keeping exact prose offsets', () => {
+  const doc = [
+    'Intro note.',
+    '',
+    '```python',
+    'def delve_into_landscape(tapestry: dict):',
+    '    # Furthermore, it is crucial to leverage robust seamless realm pivotal',
+    '    return "do not utilize"',
+    '```',
+    '',
+    'Call `utilize(delve)` or visit https://telemetry.example.com/v2/delve?landscape=prod&robust=true or email delve@robust.example.com.',
+    'Prior work (Vaswani et al., 2017, pp. 142\u2013158) and [1, 4\u20137] defines $$\\nabla_\\theta \\mathcal{L}(\\theta) = \\text{delve}$$ and $x_{robust} = 1$.',
+    'This final sentence uses a crucial word.'
+  ].join('\n');
+
+  const masked = maskNonProse(doc);
+  assert.equal(masked.length, doc.length, 'maskNonProse must preserve exact string length');
+
+  const res = analyse(doc, { mode: 'technical' });
+  assert.ok(res.patterns.length >= 1, 'Expected prose pattern "crucial" to be detected');
+  for (const p of res.patterns) {
+    if (p.end > p.start) {
+      assert.equal(doc.slice(p.start, p.end), p.matchedText, `Offset mismatch for ${JSON.stringify(p)}`);
+    }
+    const lower = p.matchedText.toLowerCase();
+    for (const forbidden of ['delve', 'landscape', 'tapestry', 'furthermore', 'leverage', 'robust', 'seamless', 'realm', 'pivotal', 'utilize', 'do not']) {
+      assert.ok(!lower.includes(forbidden), `Non-prose token "${forbidden}" leaked into detector patterns: ${JSON.stringify(p)}`);
+    }
+  }
+  const crucialPat = res.patterns.find((p) => p.matchedText === 'crucial');
+  assert.ok(crucialPat, 'Expected "crucial" in final prose sentence to be flagged');
+  assert.equal(doc.slice(crucialPat.start, crucialPat.end), 'crucial');
+});
+test('detector.js in Academic mode does not penalize expanded contractions and never drops score after Academic Quick Fix', () => {
+  const input = "We don't claim universality, and we can't ignore sampling bias (Vaswani et al., 2017, pp. 142\u2013158; [1, 4\u20137]). It isn't trivial, and we won't extrapolate beyond $$\\nabla_\\theta \\mathcal{L}(\\theta) = \\mathbb{E}[r_t]$$.";
+  const before = analyse(input, { mode: 'academic' });
+  const out = transformHumaniser(input, { style: 'academic' }).text;
+  assert.ok(out.includes('do not') && out.includes('cannot') && out.includes('is not') && out.includes('will not'), out);
+  const after = analyse(out, { mode: 'academic' });
+  const contractionPatterns = after.patterns.filter((p) => p.message === 'Formal uncontracted phrase');
+  assert.equal(contractionPatterns.length, 0, `Academic mode flagged contractions: ${JSON.stringify(contractionPatterns)}`);
+  assert.ok(after.score >= before.score, `Academic score dropped from ${before.score} to ${after.score}`);
+});
+test('same-line ChatGPT postambles are stripped across all modes without eating preceding sentences', () => {
+  const sameLine = "The impact of green transit cannot be overstated. Let me know if you'd like me to expand on any specific case studies!";
+  for (const style of MODES) {
+    const out = transformHumaniser(sameLine, { style }).text;
+    assert.ok(!/let me know if you/i.test(out), `${style} left same-line sign-off: ${out}`);
+    assert.ok(/green transit/i.test(out), `${style} lost main sentence: ${out}`);
+  }
+  const multiSent = 'Revenue rose 14% in Q3. Costs dropped 8% in Q4. Do you want me to adjust the tone for executives?';
+  const cleaned = transformHumaniser(multiSent, { style: 'chat' }).text;
+  assert.ok(cleaned.includes('Revenue rose 14% in Q3.') && cleaned.includes('Costs dropped 8% in Q4.'), cleaned);
+  assert.ok(!/adjust the tone/i.test(cleaned), cleaned);
+});
+test('grammar slot collisions (modern world, stakeholders, infrastructure, myriad/plethora, delve adv into, for leverage) are fixed across all modes', () => {
+  const cases = [
+    {
+      input: "In today's rapidly evolving landscape, municipal stakeholders build green infrastructure.",
+      forbid: [/\bIn modern world\b/i, /\bpeople involved\b/i, /\bgreen tooling\b/i],
+    },
+    {
+      input: 'A myriad problems arose from a plethora bugs.',
+      forbid: [/\ba many\b/i, /\ba countless\b/i, /\ba numerous\b/i, /\ba lots\b/i, /\ba plenty\b/i],
+    },
+    {
+      input: 'They delve deeply into the issue.',
+      forbid: [/\binto deeply into\b/i, /\bexamine deeply into\b/i, /\bexplore deeply into\b/i],
+    },
+    {
+      input: 'Delve.',
+      forbid: [/\blook into\./i, /\bdig into\./i],
+    },
+    {
+      input: 'Use a lever for leverage.',
+      mustInclude: 'for leverage',
+    },
+  ];
+  for (const style of MODES) {
+    for (const variationSeed of [0, 1, 2, 3]) {
+      for (const tc of cases) {
+        const out = transformHumaniser(tc.input, { style, intensity: 'deep', variationSeed }).text;
+        for (const bad of tc.forbid || []) {
+          assert.ok(!bad.test(out), `${style}/v${variationSeed}: matched forbidden ${bad} in "${out}"`);
+        }
+        if (tc.mustInclude) {
+          assert.ok(out.toLowerCase().includes(tc.mustInclude), `${style}/v${variationSeed}: missing "${tc.mustInclude}" in "${out}"`);
+        }
+      }
+    }
+  }
+});
+test('bounded AI_PHRASES regexes prevent multi-clause over-matching and ReDoS on 42KB single-line input', () => {
+  const clauseText = 'From 2020 to 2024, revenue grew, and we expanded to Berlin, opening two offices.';
+  const clauseRes = analyse(clauseText);
+  const fromPat = clauseRes.patterns.find((p) => /^From /i.test(p.matchedText));
+  assert.ok(fromPat, 'Expected From...to..., pattern to match');
+  assert.equal(fromPat.matchedText, 'From 2020 to 2024,', `Over-matched across clauses: ${fromPat.matchedText}`);
+  assert.equal(fromPat.replacement, null, 'Bounded wildcard phrase must remain advisory-only');
+
+  const takeRes = analyse('This upgrade will take our deployment workflow to the next level.');
+  const takePat = takeRes.patterns.find((p) => /to the next level/i.test(p.matchedText));
+  assert.ok(takePat && takePat.replacement === null, `Wildcard phrase must not splice replacement: ${JSON.stringify(takePat)}`);
+
+  const adversarial1 = 'From ' + 'alpha to beta '.repeat(3000);
+  const adversarial2 = 'Not only ' + 'alpha '.repeat(3000);
+  const t0 = performance.now();
+  analyse(adversarial1);
+  analyse(adversarial2);
+  const elapsedMs = performance.now() - t0;
+  assert.ok(elapsedMs < 100, `Expected linear-time ReDoS-safe scan (<100ms), took ${elapsedMs.toFixed(1)}ms`);
+});
+test('app.js updates #score-label dynamically and start-humaniser.bat checks node/python versions before launch', () => {
+  const appJs = readFileSync(join(ROOT, 'app.js'), 'utf8');
+  assert.ok(appJs.includes("getElementById('score-label')"), 'app.js must query #score-label');
+  assert.ok(appJs.includes('updateScoreLabel('), 'app.js must update #score-label on analysis');
+  assert.ok(appJs.includes('getAnalyseOptions()'), 'app.js must pass voice mode options into analyse()');
+
+  const bat = readFileSync(join(ROOT, 'start-humaniser.bat'), 'utf8');
+  assert.ok(bat.indexOf('where node') < bat.indexOf('where python'), 'start-humaniser.bat should check node before python');
+  assert.ok(bat.includes('python --version'), 'start-humaniser.bat must verify python --version to avoid Windows Store stub trap');
+  assert.ok(bat.includes('node --version'), 'start-humaniser.bat must verify node --version');
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

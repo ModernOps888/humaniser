@@ -7,7 +7,7 @@
  *     110 methodology terms, 19-group contextual collocation shield, non-English sentence shield,
  *     HTML/JSX/XML & CLI/path shield, POS-slot & neighbor-collision guards, UK/US auto-dialect
  *     preservation, bounded Myers linear-space word diff (fixes single-paragraph recursion crash),
- *     5-detector bypass radar (GPTZero, Turnitin AI, Originality.ai, Pangram Labs, Copyleaks).
+ *     and 5 local stylometric heuristic indicators (lexicon, phrasing, rhythm, punctuation, structure).
  */
 
 import {
@@ -1191,6 +1191,18 @@ export function transformHumaniser(text, opts = {}, ...legacyArgs) {
     if (regex.test(currentText)) {
       regex.lastIndex = 0;
       currentText = currentText.replace(regex, (m, offset, fullStr) => {
+        // Guard mid-sentence Title-Case proper nouns and brand names (e.g. "David Foster Wallace", "Cisco Catalyst")
+        if (/^[A-Z][a-z]/.test(m)) {
+          const prefixSlice = fullStr.slice(Math.max(0, offset - 48), offset);
+          const atBoundaryStart =
+            offset === 0 ||
+            /^\s*$/.test(fullStr.slice(0, offset)) ||
+            /(?:^|\n)[ \t]*(?:(?:[-*+>\u2022]|\d+[.)]|#{1,6})[ \t]+)?[*_"'([{\u201C\u2018]*$/.test(prefixSlice) ||
+            /(?:(?<!\b(?:Mr|Mrs|Ms|Dr|Prof|Rev|St|Jr|Sr))\.[ \t]+|[!?\n:][ \t]*|["'(\u201C\u2018][ \t]*)[*_]*$/.test(prefixSlice);
+          if (!atBoundaryStart) {
+            return m;
+          }
+        }
         const beforeSlice = fullStr.slice(Math.max(0, offset - 32), offset);
         const afterSlice = fullStr.slice(offset + m.length, Math.min(fullStr.length, offset + m.length + 56));
         const prevWord = ((beforeSlice.match(/(?:^|[\s([{"'])([A-Za-z'-]+)[ \t]+$/) || [])[1] || '').toLowerCase();
@@ -1574,7 +1586,7 @@ export function highlightChangedTerms(text, changedTerms) {
   return text.split(regex).map((part) => ({ part, isMatch: lowerTerms.includes(part.toLowerCase()) }));
 }
 
-// ── Studio Visual Word Diff, Sentence AI Heatmap & Multi-Detector Bypass Radar ──
+// -- Studio Visual Word Diff, Sentence AI Heatmap & Local Stylometric Heuristics --
 
 function mergeWordDiffTokens(raw, orderChangeRuns = false) {
   let source = raw;
@@ -1818,7 +1830,8 @@ export function analyzeSentenceHeatmap(text, style = 'chat', protectAcademicCita
 }
 
 /**
- * Flesch-Kincaid Grade Level + Multi-Detector Bypass Radar (GPTZero, Turnitin AI, Originality.ai, Pangram Labs, Copyleaks).
+ * Flesch-Kincaid Grade Level + 5 local stylometric heuristic indicators.
+ * These are local heuristic estimates computed client-side, not third-party AI detectors.
  */
 export function computeReadabilityAndDetectors(text, rawAIScore, burstinessCVStr, lexicalDiversityTTR, emDashCount) {
   const words = (text || '').match(/\b[a-zA-Z'-]+\b/g) || [];
@@ -1841,11 +1854,11 @@ export function computeReadabilityAndDetectors(text, rawAIScore, burstinessCVStr
   const fkGrade = Math.max(1, Math.min(18, Number(fkGradeRaw.toFixed(1))));
 
   const cv = parseFloat(burstinessCVStr) || 0;
-  const gptZeroHuman = Math.min(99, Math.max(2, Math.round(100 - rawAIScore * 0.85 + (cv >= 0.38 ? 8 : -6))));
-  const turnitinHuman = Math.min(99, Math.max(2, Math.round(100 - rawAIScore * 0.92 - emDashCount * 2)));
-  const originalityHuman = Math.min(99, Math.max(2, Math.round(100 - rawAIScore * 0.95 + (lexicalDiversityTTR > 68 ? 5 : -4))));
-  const pangramHuman = Math.min(99, Math.max(2, Math.round(100 - rawAIScore * 0.9 + (lexicalDiversityTTR > 66 && cv >= 0.36 ? 6 : -3))));
-  const copyleaksHuman = Math.min(99, Math.max(2, Math.round(100 - rawAIScore * 0.88 + (cv >= 0.35 ? 5 : 0))));
+  const lexiconCleanliness = Math.min(99, Math.max(2, Math.round(100 - rawAIScore * 0.95 + (lexicalDiversityTTR > 68 ? 5 : -4))));
+  const phraseNaturalness = Math.min(99, Math.max(2, Math.round(100 - rawAIScore * 0.9 + (lexicalDiversityTTR > 66 && cv >= 0.36 ? 6 : -3))));
+  const sentenceRhythm = Math.min(99, Math.max(2, Math.round(100 - rawAIScore * 0.85 + (cv >= 0.38 ? 8 : -6))));
+  const punctuationStyle = Math.min(99, Math.max(2, Math.round(100 - rawAIScore * 0.92 - emDashCount * 2)));
+  const structureBalance = Math.min(99, Math.max(2, Math.round(100 - rawAIScore * 0.88 + (cv >= 0.35 ? 5 : 0))));
 
   return {
     fkGrade,
@@ -1857,12 +1870,13 @@ export function computeReadabilityAndDetectors(text, rawAIScore, burstinessCVStr
         : fkGrade <= 15
         ? 'University / Executive'
         : 'Post-Grad / Scholarly',
+    disclaimer: 'Local Heuristic Estimates (not third-party AI detectors)',
     detectors: [
-      { name: 'GPTZero', humanPct: gptZeroHuman, focus: 'Burstiness & Perplexity' },
-      { name: 'Turnitin AI', humanPct: turnitinHuman, focus: 'Academic Syntax & Transitions' },
-      { name: 'Originality.ai', humanPct: originalityHuman, focus: 'Token Entropy & Clichés' },
-      { name: 'Pangram Labs', humanPct: pangramHuman, focus: 'MoE Low-FPR Token Classification' },
-      { name: 'Copyleaks', humanPct: copyleaksHuman, focus: 'N-Gram Cadence' },
+      { name: 'Lexicon Cleanliness', humanPct: lexiconCleanliness, focus: 'Local heuristic: AI cliché word density and vocabulary variety (TTR)' },
+      { name: 'Phrase Naturalness', humanPct: phraseNaturalness, focus: 'Local heuristic: Stock AI phrase density and lexical diversity' },
+      { name: 'Sentence Rhythm', humanPct: sentenceRhythm, focus: 'Local heuristic: Sentence-length burstiness (CV) and pacing' },
+      { name: 'Punctuation Style', humanPct: punctuationStyle, focus: 'Local heuristic: Em-dash and clause-punctuation density' },
+      { name: 'Structure Balance', humanPct: structureBalance, focus: 'Local heuristic: Combined cliché density and cadence variance' },
     ],
   };
 }

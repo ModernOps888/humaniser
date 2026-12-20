@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/ModernOps888/humaniser/releases/tag/v2.6.1"><img src="https://img.shields.io/badge/release-v2.6.1-10b981" alt="Release v2.6.1" /></a>
-  <img src="https://img.shields.io/badge/tests-33_passed-brightgreen" alt="Tests Passed" />
+  <img src="https://img.shields.io/badge/tests-37_passed-brightgreen" alt="Tests Passed" />
   <img src="https://img.shields.io/badge/dependencies-zero-brightgreen" alt="Zero Dependencies" />
   <img src="https://img.shields.io/badge/voice_modes-6-00f0ff" alt="6 Voice Modes" />
   <img src="https://img.shields.io/badge/API-optional-blue" alt="API Optional" />
@@ -19,7 +19,7 @@
   <a href="https://infinitytechstack.uk/humaniser"><img src="https://img.shields.io/badge/Live_Workbench-infinitytechstack.uk-10b981" alt="Live Workbench" /></a>
 </p>
 
-> 🌐 **Live Interactive Workbench (Free, Zero Sign-Up)**: The Quick Fix engine in this repo is the full vanilla-JS port of the **Humaniser v2.6** engine behind [**infinitytechstack.uk/humaniser ->**](https://infinitytechstack.uk/humaniser) (6 voice modes, 603 AI words, 211 phrases, 153 scholarly overrides, 110 protected methodology terms, 48 semantic collocation shield patterns across 19 domain groups, Academic Citation/LaTeX/Currency/HTML/CLI Shield, Non-English Sentence Shield, UK/US Dialect Calibrator, Bounded Myers Word Diff, Sentence AI Heatmap, and 5-Detector Bypass Radar).
+> 🌐 **Live Interactive Workbench (Free, Zero Sign-Up)**: The Quick Fix engine in this repo is the full vanilla-JS port of the **Humaniser v2.6** engine behind [**infinitytechstack.uk/humaniser ->**](https://infinitytechstack.uk/humaniser) (6 voice modes, 603 AI words, 211 phrases, 153 scholarly overrides, 110 protected methodology terms, 48 semantic collocation shield patterns across 19 domain groups, Academic Citation/LaTeX/Currency/HTML/CLI Shield, Non-English Sentence Shield, UK/US Dialect Calibrator, Bounded Myers Word Diff, Sentence AI Heatmap, and Local Stylometric Heuristic Indicators).
 
 ---
 
@@ -74,7 +74,7 @@ Synced with the live workbench. Stages run in this order:
 - **↻ Variation**: cycles four alternative phrasings (`variationSeed` 0 to 3).
 - **Highlight changes**: marks every term Quick Fix inserted in the output panel (`highlightChangedTerms()`).
 - **View modes**: switch between **Clean**, **Word Diff** (bounded Myers linear-space diff), and **Sentence Heatmap** (per-sentence AI cadence risk).
-- **Metrics & Radar**: AI-risk %, burstiness CV, TTR %, and 5-detector bypass radar (GPTZero, Turnitin AI, Originality.ai, Pangram Labs, Copyleaks) plus Flesch-Kincaid grade level.
+- **Metrics & Local Heuristics**: AI-risk %, burstiness CV, TTR %, Flesch-Kincaid grade level, and 5 local stylometric heuristic indicators (Lexicon Cleanliness, Phrase Naturalness, Sentence Rhythm, Punctuation Style, Structure Balance; clearly labeled as local heuristic estimates, not third-party AI detectors).
 
 ### 🎨 Six Voice Modes (`VOICE_MODES` in `js/workbench.js`)
 
@@ -113,7 +113,17 @@ Requests go directly from your browser to the provider with a 30-second timeout 
 
 - Last 20 Quick Fix / Deep Rewrite runs saved in `localStorage`
 - Shows before -> after score for each entry
-- Click an entry to restore its input, output, highlights, metrics, and bypass radar
+- Click an entry to restore its input, output, highlights, metrics, and local heuristic indicators
+
+---
+
+## Limitations & Scope
+
+- **Deterministic Rule-Based Style Cleaner (Not a Local LLM)**: Quick Fix (`js/workbench.js`) is a deterministic, client-side rule-based style and cliché cleaner, not a local language model or syntactic parser. It strips common LLM clichés, chat preambles, zero-width watermarks, and excessive em-dashes, but it cannot reorganize paragraph-level arguments or supply concrete domain specifics. For full semantic rewriting, use optional **Deep Rewrite** (BYOK LLM) or edit manually.
+- **No Guarantee on Third-Party AI Detectors**: All scores and indicators in Humaniser (Human Score, AI Risk %, Burstiness CV, Lexical Diversity TTR, and the 5 Local Heuristic Estimates) are internal stylometric heuristics computed strictly on your device. Humaniser does **not** query, emulate, or guarantee outcomes on external third-party AI detectors, and should not be used for academic dishonesty.
+- **Proper Nouns & Domain Terms**: Quick Fix includes a 48-pattern domain collocation shield, POS-slot guards, and a mid-sentence Title-Case proper-noun guard, but deterministic rewriting does not perform full Named-Entity Recognition (NER). Always review names, product titles, and technical terminology in **Word Diff** view before publishing.
+- **English-Only Rules**: While the Non-English Sentence Shield preserves foreign-language sentences inside mixed documents, detection and rewriting rules apply only to English (`en-US` / `en-GB`).
+- **Offline & Air-Gapped Use**: Quick Fix and Analyse send zero user text over the network. On initial page load, `index.html` requests typography from Google Fonts (`fonts.googleapis.com` / `fonts.gstatic.com`); offline environments fall back to local system fonts.
 
 ---
 
@@ -208,7 +218,7 @@ humaniser/
 ├── index.css             # Design system: light/dark themes, responsive layout
 ├── app.js                # Controller: events, state, Quick Fix / Deep Rewrite orchestration
 ├── js/
-│   ├── workbench.js      # Quick Fix v2.6 engine + site scorer + diff/heatmap/radar
+│   ├── workbench.js      # Quick Fix v2.6 engine + site scorer + diff/heatmap/heuristics
 │   ├── workbench-data.js # 603 AI words, 211 phrases, 153 scholarly overrides, shields
 │   ├── humaniser.js      # quickFix() wrapper + deepRewrite() providers
 │   ├── detector.js       # analyse(): 10 checks, weighted score

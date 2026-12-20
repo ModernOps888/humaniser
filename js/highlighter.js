@@ -1,3 +1,5 @@
+import { applyPatternFix } from './detector.js';
+
 const controllerByLayer = new WeakMap();
 
 /**
@@ -114,7 +116,14 @@ export function highlightPatterns(highlightLayer, text, patterns) {
     if (p.suggestion) {
       const suggEl = document.createElement('div');
       suggEl.className = 'tooltip-sugg';
-      suggEl.textContent = `Try: ${String(p.suggestion)}`;
+      const rawSugg = String(p.suggestion).trim();
+      if (p.replacement === '' && /^(?:remove|cut this)$/i.test(rawSugg)) {
+        suggEl.textContent = 'Suggestion: Remove this phrase';
+      } else if (p.replacement === null || p.replacement === undefined) {
+        suggEl.textContent = `Suggestion: ${rawSugg}`;
+      } else {
+        suggEl.textContent = `Try: ${rawSugg}`;
+      }
       tooltip.appendChild(suggEl);
     }
 
@@ -122,12 +131,11 @@ export function highlightPatterns(highlightLayer, text, patterns) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'tooltip-btn';
-      btn.textContent = 'Fix';
+      btn.textContent = p.replacement === '' ? 'Remove' : 'Fix';
       btn.addEventListener('click', () => {
         const textarea = document.getElementById('input-text');
         if (!textarea) return;
-        const val = textarea.value;
-        textarea.value = val.substring(0, p.start) + p.replacement + val.substring(p.end);
+        textarea.value = applyPatternFix(textarea.value, p);
         textarea.dispatchEvent(new Event('input'));
         removeTooltip();
       });

@@ -885,6 +885,11 @@ ins.diff-ins {
   font-size: 11px;
 }
 .detector-radar:empty { display: none; }
+.radar-disclaimer {
+  font-weight: 600;
+  color: var(--text-muted);
+  margin-right: 4px;
+}
 .radar-pill {
   display: inline-flex;
   align-items: center;

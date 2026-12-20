@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
-import { analyse } from '../js/detector.js';
+import { analyse, applyPatternFix, resolvePatternReplacement } from '../js/detector.js';
 import { quickFix, DEEP_REWRITE_MODELS } from '../js/humaniser.js';
 import {
   transformHumaniser,
@@ -330,6 +330,61 @@ test('README.md has zero em-dashes and zero en-dashes', () => {
   const readme = readFileSync(join(ROOT, 'README.md'), 'utf8');
   assert.equal((readme.match(/\u2014/g) || []).length, 0, 'README.md contains em-dash');
   assert.equal((readme.match(/\u2013/g) || []).length, 0, 'README.md contains en-dash');
+});
+
+console.log('Hotfix Regressions (Local Heuristics, Proper Nouns, Tooltip Fix, Local Server)');
+test('computeReadabilityAndDetectors emits honest local heuristics with zero third-party vendor names', () => {
+  const out = transformHumaniser(CORPUS, { style: 'chat' });
+  const afterStats = analyzeAIProbabilities(out.text, 'chat');
+  const radar = computeReadabilityAndDetectors(out.text, afterStats.rawAIScore, afterStats.burstinessCV, afterStats.lexicalDiversityTTR, afterStats.emDashCount);
+  assert.equal(radar.detectors.length, 5);
+  assert.ok(String(radar.disclaimer || '').toLowerCase().includes('local heuristic'));
+  const serialized = JSON.stringify(radar);
+  for (const vendor of ['GPTZero', 'Turnitin', 'Originality', 'Pangram', 'Copyleaks']) {
+    assert.ok(!serialized.includes(vendor), `Unexpected vendor name "${vendor}" in radar output`);
+  }
+});
+test('mid-sentence Title-Case proper nouns and tech brands survive Stage 5 intact across all modes', () => {
+  const sample = 'David Foster Wallace and Norman Foster visited Beacon Hill and used Atlassian Confluence on Cisco Catalyst 9300 switches with Pivotal Cloud Foundry.';
+  for (const style of MODES) {
+    const out = transformHumaniser(sample, { style, intensity: 'deep' }).text;
+    for (const keep of ['David Foster Wallace', 'Norman Foster', 'Beacon Hill', 'Atlassian Confluence', 'Cisco Catalyst', 'Pivotal Cloud Foundry']) {
+      assert.ok(out.includes(keep), `${style}: mangled "${keep}" in: ${out}`);
+    }
+  }
+});
+test('tooltip one-click Fix cleanly deletes "remove" patterns, never splices editorial notes, and heals a/an', () => {
+  const text1 = 'As an AI, it is important to note that this remains a crucial factor.';
+  const res1 = analyse(text1);
+  const asAi = res1.patterns.find((p) => p.matchedText.toLowerCase() === 'as an ai');
+  assert.ok(asAi && asAi.replacement === '', `Expected empty deletion replacement for "As an AI", got: ${JSON.stringify(asAi)}`);
+  assert.equal(applyPatternFix(text1, asAi), 'It is important to note that this remains a crucial factor.');
+
+  const notePat = res1.patterns.find((p) => /important to note that/i.test(p.matchedText));
+  assert.ok(notePat && notePat.replacement && !notePat.replacement.includes('/'), `Expected single literal candidate, got: ${JSON.stringify(notePat)}`);
+
+  const text2 = 'This is a key aspect and it can potentially help teams.';
+  const res2 = analyse(text2);
+  const advisory = res2.patterns.filter((p) => p.category === 'phrase');
+  assert.ok(advisory.length >= 1 && advisory.every((p) => p.replacement === null), `Advisory phrases must not have one-click replacements: ${JSON.stringify(advisory)}`);
+  for (const p of advisory) {
+    assert.equal(applyPatternFix(text2, p), text2);
+  }
+
+  assert.equal(resolvePatternReplacement('be specific', 'foo', 'foo'), null);
+  assert.equal(resolvePatternReplacement('remove', 'As an AI', '(?:As|Being) an AI'), '');
+
+  const sentence = 'This remains a crucial factor.';
+  const idx = sentence.indexOf('crucial');
+  const crucialPat = { start: idx, end: idx + 'crucial'.length, replacement: 'important' };
+  assert.equal(applyPatternFix(sentence, crucialPat), 'This remains an important factor.');
+});
+test('package.json start script guards directory EISDIR, dotfiles, and sibling path traversal', () => {
+  const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
+  const startCmd = pkg.scripts.start;
+  assert.ok(startCmd.includes('r+p.sep'), 'start script must enforce trailing path.sep boundary');
+  assert.ok(startCmd.includes("startsWith('.')"), 'start script must block dotfiles/dotdirs');
+  assert.ok(startCmd.includes('isFile()'), 'start script must check statSync().isFile() to prevent EISDIR crash');
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

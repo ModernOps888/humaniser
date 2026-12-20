@@ -353,7 +353,7 @@ try {
     btnHighlight.disabled = !hasOutput || lastChangedTerms.length === 0 || outputViewMode !== 'clean';
   };
 
-  // Site metrics line + Multi-Detector Bypass Radar under the output
+  // Site metrics line + Local Stylometric Heuristic Estimates under the output
   const renderMetrics = (inputText, outputStr) => {
     if (!analyzeAIProbabilities || !outputStr) {
       outputMetrics.textContent = '';
@@ -380,6 +380,10 @@ try {
         after.emDashCount
       );
       if (radar) {
+        const disclaimer = document.createElement('span');
+        disclaimer.className = 'radar-disclaimer';
+        disclaimer.textContent = `${radar.disclaimer || 'Local Heuristic Estimates (not third-party AI detectors)'}:`;
+        detectorRadar.appendChild(disclaimer);
         for (const det of radar.detectors) {
           const pill = document.createElement('span');
           pill.className = 'radar-pill';
@@ -387,7 +391,7 @@ try {
           pill.title = det.focus;
           pill.appendChild(document.createTextNode(`${det.name}: `));
           const strong = document.createElement('strong');
-          strong.textContent = `${det.humanPct}% Human`;
+          strong.textContent = `${det.humanPct}%`;
           pill.appendChild(strong);
           detectorRadar.appendChild(pill);
         }

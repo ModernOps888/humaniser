@@ -12,6 +12,102 @@ import {
   PATTERN_CATEGORIES
 } from './patterns.js';
 
+const EDITORIAL_SUGGESTION_RE = /^(?:directly state|state directly|state positively|cut to the point|just state it|be specific|be creative|think differently|try restructuring|vary\b|use active|reduce\b|rewrite\b|rephrase\b|omit\b|delete\b)/i;
+
+function matchReplacementCase(original, replacement) {
+  if (!replacement || !original) return replacement;
+  if (original.length > 1 && original === original.toUpperCase() && /[A-Z]/.test(original)) {
+    return replacement.toUpperCase();
+  }
+  const firstAlpha = original.match(/[A-Za-z]/);
+  if (firstAlpha) {
+    if (firstAlpha[0] === firstAlpha[0].toUpperCase()) {
+      return replacement.charAt(0).toUpperCase() + replacement.slice(1);
+    }
+    if (!/^I(?:\b|')/.test(replacement)) {
+      return replacement.charAt(0).toLowerCase() + replacement.slice(1);
+    }
+  }
+  return replacement;
+}
+
+/**
+ * Converts a pattern's suggestion string into a safe one-click literal replacement:
+ * - Returns '' for clean deletion patterns ("remove", "cut this", or empty string).
+ * - Returns null for advisory editorial notes, placeholder templates ("...", "X"),
+ *   or wildcard-capturing regexes (".*", ".{m,n}") so instructions are never spliced into prose.
+ * - Takes the first literal candidate for slash-separated alternatives ("A / B").
+ */
+export function resolvePatternReplacement(suggestion, matchedText = '', patternSource = '') {
+  if (suggestion === null || suggestion === undefined) return null;
+  const raw = String(suggestion).trim();
+  if (raw === '' || /^(?:remove(?:\s+completely)?|cut this)$/i.test(raw)) {
+    return '';
+  }
+  if (/(?:\.\*|\.\{\d)/.test(patternSource)) {
+    return null;
+  }
+  if (raw.includes('...') || /\bX\b/.test(raw)) {
+    return null;
+  }
+  const firstCandidate = raw.split('/')[0].trim();
+  if (!firstCandidate || EDITORIAL_SUGGESTION_RE.test(firstCandidate)) {
+    return null;
+  }
+  return matchReplacementCase(matchedText, firstCandidate);
+}
+
+function needsIndefiniteAn(word) {
+  if (!word) return false;
+  if (/^(?:hour|honest|honor|honour|heir)/i.test(word)) return true;
+  if (/^(?:uni|use|user|useful|usual|eu|one|once|url)/i.test(word)) return false;
+  if (/^[AEFHILMNORSX][A-Z0-9-]*$/.test(word) && word.length >= 2) return true;
+  return /^[aeiou]/i.test(word);
+}
+
+/**
+ * Applies a single detected pattern fix cleanly, healing punctuation/spacing/capitalization
+ * on deletions and a/an agreement on replacements. Returns original text for advisory-only patterns.
+ */
+export function applyPatternFix(text, pattern) {
+  if (!pattern || pattern.replacement === null || pattern.replacement === undefined) {
+    return text;
+  }
+  let before = text.substring(0, pattern.start);
+  let after = text.substring(pattern.end);
+  const replacement = String(pattern.replacement);
+
+  if (replacement === '') {
+    const trimmedAfterPunct = after.replace(/^[ \t]*[,;:][ \t]*/, '');
+    if (trimmedAfterPunct !== after) {
+      after = trimmedAfterPunct;
+    } else if (before === '' || /[\s(\[{"']$/.test(before)) {
+      after = after.replace(/^[ \t]+/, '');
+    } else if (/^[ \t]+/.test(after)) {
+      // Preserve single space between surviving words on either side
+      after = after.replace(/^[ \t]+/, ' ');
+    }
+    const atSentenceStart = before === '' || /(?:^|\n|[.!?][ \t]+)$/.test(before);
+    if (atSentenceStart) {
+      after = after.replace(/^([a-z])/, (_, ch) => ch.toUpperCase());
+    }
+    return before + after;
+  }
+
+  // Heal indefinite article ("a important" -> "an important", "an key" -> "a key") right before splice
+  const nextWordMatch = replacement.match(/^([A-Za-z0-9'-]+)/);
+  if (nextWordMatch) {
+    const useAn = needsIndefiniteAn(nextWordMatch[1]);
+    before = before.replace(/(^|[\s("'])(an?)([ \t]+)$/i, (_, lead, art, ws) => {
+      const isCap = art[0] === art[0].toUpperCase();
+      const fixedArt = useAn ? (isCap ? 'An' : 'an') : (isCap ? 'A' : 'a');
+      return lead + fixedArt + ws;
+    });
+  }
+
+  return before + replacement + after;
+}
+
 /**
  * Checks if a proposed range overlaps with any already registered patterns.
  * @param {number} start 
@@ -118,7 +214,8 @@ export function analyse(text) {
       const start = match.index;
       const end = start + match[0].length;
       const suggestion = data.alternatives[patternIdCounter % data.alternatives.length];
-      addPattern('vocabulary', data.severity, start, end, match[0], `Overused AI word: ${word}`, suggestion, suggestion);
+      const replacement = matchReplacementCase(match[0], suggestion);
+      addPattern('vocabulary', data.severity, start, end, match[0], `Overused AI word: ${word}`, suggestion, replacement);
     }
   }
 
@@ -127,7 +224,8 @@ export function analyse(text) {
     const regex = new RegExp(phraseDef.pattern.source, 'gi'); // clone regex
     let pMatch;
     while ((pMatch = regex.exec(text)) !== null) {
-      addPattern('phrase', phraseDef.severity, pMatch.index, pMatch.index + pMatch[0].length, pMatch[0], phraseDef.message, phraseDef.suggestion, phraseDef.suggestion);
+      const replacement = resolvePatternReplacement(phraseDef.suggestion, pMatch[0], phraseDef.pattern.source);
+      addPattern('phrase', phraseDef.severity, pMatch.index, pMatch.index + pMatch[0].length, pMatch[0], phraseDef.message, phraseDef.suggestion, replacement);
     }
   });
 
@@ -180,7 +278,8 @@ export function analyse(text) {
     const regex = new RegExp(`\\b${formal}\\b`, 'gi');
     let cMatch;
     while ((cMatch = regex.exec(text)) !== null) {
-      addPattern('tone', 2, cMatch.index, cMatch.index + cMatch[0].length, cMatch[0], `Formal uncontracted phrase`, contracted, contracted);
+      const replacement = matchReplacementCase(cMatch[0], contracted);
+      addPattern('tone', 2, cMatch.index, cMatch.index + cMatch[0].length, cMatch[0], `Formal uncontracted phrase`, contracted, replacement);
     }
   });
 
@@ -189,7 +288,8 @@ export function analyse(text) {
     const regex = new RegExp(hedge.pattern.source, 'gi');
     let hMatch;
     while ((hMatch = regex.exec(text)) !== null) {
-      addPattern('hedging', hedge.severity, hMatch.index, hMatch.index + hMatch[0].length, hMatch[0], `Excessive hedging`, hedge.suggestion, hedge.suggestion || '');
+      const replacement = resolvePatternReplacement(hedge.suggestion, hMatch[0], hedge.pattern.source);
+      addPattern('hedging', hedge.severity, hMatch.index, hMatch.index + hMatch[0].length, hMatch[0], `Excessive hedging`, hedge.suggestion, replacement);
     }
   });
 

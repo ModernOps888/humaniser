@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -e
 echo "============================================================================"
-echo "  HUMANISER v2.6 — 100% Client-Side AI Text Humanizer & Detector"
+echo "  HUMANISER v2.6 - 100% Client-Side AI Text Humanizer & Detector"
 echo "  Serving at http://127.0.0.1:3000"
 echo "============================================================================"
 if command -v python3 >/dev/null 2>&1; then

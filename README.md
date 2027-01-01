@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ModernOps888/humaniser/releases/tag/v2.6.1"><img src="https://img.shields.io/badge/release-v2.6.1-10b981" alt="Release v2.6.1" /></a>
+  <a href="https://github.com/ModernOps888/humaniser/releases/tag/v2.6.2"><img src="https://img.shields.io/badge/release-v2.6.2-10b981" alt="Release v2.6.2" /></a>
   <img src="https://img.shields.io/badge/tests-43_passed-brightgreen" alt="Tests Passed" />
   <img src="https://img.shields.io/badge/dependencies-zero-brightgreen" alt="Zero Dependencies" />
   <img src="https://img.shields.io/badge/voice_modes-6-00f0ff" alt="6 Voice Modes" />
@@ -144,6 +144,14 @@ python -m http.server 3000 --bind 127.0.0.1   # or: npm start
 ```
 
 Then open [http://127.0.0.1:3000](http://127.0.0.1:3000). There is no build step and no `npm install`: it is pure HTML, CSS, and ES modules. (ES modules need a local HTTP server; opening `index.html` directly via `file://` won't load module imports.)
+
+---
+
+## What's New in v2.6.2 (Detector Non-Prose Masking, Local Heuristics & ReDoS Hardening)
+
+- **Non-Prose Detector Masking (`js/detector.js`)**: `maskNonProse()` masks fenced code blocks, inline code, URLs, email addresses, APA/IEEE citations, and LaTeX math while preserving exact character offsets for prose highlights.
+- **Honest Local Heuristics & Proper-Noun Guards (`js/workbench.js`, `js/highlighter.js`)**: Replaced vendor-named detector labels with transparent local stylometric heuristic indicators, protected mid-sentence Title-Case proper nouns and brand names during Stage 5 vocabulary rewrites, prevented editorial advisory notes from splicing during one-click tooltip fixes, and stripped same-line chat sign-offs cleanly.
+- **Bounded Linear-Time Phrase Regexes & Local Server Guards (`js/patterns.js`, `package.json`, `SECURITY.md`)**: Bounded wildcard `AI_PHRASES` patterns against multi-clause over-matching and ReDoS on large single-line inputs, hardened `npm start` against directory `EISDIR`, dotfiles, and sibling path traversal, and published [SECURITY.md](SECURITY.md) with GitHub Private Vulnerability Reporting.
 
 ---
 

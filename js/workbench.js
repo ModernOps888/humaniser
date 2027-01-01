@@ -841,12 +841,15 @@ export function transformHumaniser(text, opts = {}, ...legacyArgs) {
     };
   }
 
-  // Stage 1: Strip invisible zero-width Unicode watermarks/soft-hyphens & normalize non-breaking spaces / smart quotes
-  const watermarkMatches = text.match(/[\u200B\u200C\u200D\uFEFF\u2060\u00AD\u00A0\u2009\u202F]/g) || [];
-  const watermarksStripped = watermarkMatches.length;
+  // Stage 1: Strip invisible Unicode watermarks, soft-hyphens, Trojan bidi controls, Tag characters & variation selectors
+  const INVISIBLE_WATERMARK_RE =
+    /[\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFE00-\uFE0E\uFEFF\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/gu;
+  const SPACE_WATERMARK_RE = /[\u00A0\u2009\u202F]/g;
+  const watermarksStripped =
+    (text.match(INVISIBLE_WATERMARK_RE)?.length || 0) + (text.match(SPACE_WATERMARK_RE)?.length || 0);
   const cleanedInput = text
-    .replace(/[\u200B\u200C\u200D\uFEFF\u2060\u00AD]/g, '')
-    .replace(/[\u00A0\u2009\u202F]/g, ' ')
+    .replace(INVISIBLE_WATERMARK_RE, '')
+    .replace(SPACE_WATERMARK_RE, ' ')
     .replace(/[“”]/g, '"')
     .replace(/[‘’]/g, "'");
 

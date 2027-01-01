@@ -614,7 +614,7 @@ try {
     btnVariation.disabled = true;
     statWords.textContent = '0';
     statSentences.textContent = '0';
-    statReading.textContent = '—';
+    statReading.textContent = '--';
     statPassive.textContent = '0%';
     if (scoreLabel) scoreLabel.textContent = 'Paste your text to begin';
     patternCount.textContent = '';
@@ -707,7 +707,7 @@ try {
         div.className = 'history-item';
         const rawText = String(e.originalText || '');
         const preview = rawText.substring(0, 80);
-        const scoreDisplay = e.humanisedScore != null ? `${e.originalScore || '?'} → ${e.humanisedScore}` : (e.originalScore || '—');
+        const scoreDisplay = e.humanisedScore != null ? `${e.originalScore || '?'} -> ${e.humanisedScore}` : (e.originalScore || '--');
 
         const header = document.createElement('div');
         header.className = 'history-item-header';

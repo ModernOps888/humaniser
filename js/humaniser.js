@@ -1,7 +1,7 @@
 import { transformHumaniser, VOICE_MODES } from './workbench.js';
 
 /**
- * Quick Fix — deterministic, client-side humanisation.
+ * Quick Fix - deterministic, client-side humanisation.
  *
  * Delegates to transformHumaniser() in ./workbench.js, a port of the live workbench engine at
  * https://infinitytechstack.uk/humaniser. The `patterns` argument (detector output) is accepted

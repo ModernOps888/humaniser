@@ -512,5 +512,22 @@ test('app.js updates #score-label dynamically and start-humaniser.bat checks nod
   assert.ok(bat.includes('node --version'), 'start-humaniser.bat must verify node --version');
 });
 
+test('Stage 1 strips Unicode Tag watermarks, Trojan bidi overrides, invisible operators, and variation selectors while keeping emoji presentation', () => {
+  const smuggled = 'Clean\u{E0001}\u{E0041}\u{E007F} prose\u202E\u202C with\u2061\u2064 hidden\uFE00\u{E0100} marks ✅\uFE0F.';
+  for (const style of MODES) {
+    const r = transformHumaniser(smuggled, { style });
+    assert.ok(!/[\u202A-\u202E\u2060-\u2064\uFE00-\uFE0E\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/u.test(r.text), `${style} left smuggled codepoints`);
+    assert.ok(r.text.includes('✅\uFE0F'), `${style} stripped valid U+FE0F emoji presentation`);
+    assert.ok(r.watermarksStripped >= 9, `Expected >=9 watermarks stripped, got ${r.watermarksStripped}`);
+  }
+});
+
+test('index.html, app.js, and js/humaniser.js contain zero literal em-dashes or en-dashes', () => {
+  for (const rel of ['index.html', 'app.js', 'js/humaniser.js']) {
+    const raw = readFileSync(join(ROOT, rel), 'utf8');
+    assert.equal((raw.match(/[\u2013\u2014]/g) || []).length, 0, `${rel} contains long dash`);
+  }
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

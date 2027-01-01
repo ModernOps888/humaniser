@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="referrer" content="no-referrer">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com 'unsafe-inline'; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://api.openai.com https://api.anthropic.com https://generativelanguage.googleapis.com https://api.deepseek.com; object-src 'none'; base-uri 'self'; form-action 'self';">
-  <title>Humaniser — Make Your Writing Sound Human</title>
+  <title>Humaniser - Make Your Writing Sound Human</title>
   <meta name="description" content="A premium writing tool for humanising AI-generated text.">
   
-  <meta property="og:title" content="Humaniser — Make Your Writing Sound Human">
+  <meta property="og:title" content="Humaniser - Make Your Writing Sound Human">
   <meta property="og:description" content="A premium writing tool for humanising AI-generated text.">
   <meta property="og:type" content="website">
 
@@ -73,7 +73,7 @@
           <span class="stat-label">Sentences</span>
         </div>
         <div class="stat-item">
-          <span class="stat-value" id="stat-reading">—</span>
+          <span class="stat-value" id="stat-reading">--</span>
           <span class="stat-label">Reading Level</span>
         </div>
         <div class="stat-item">
@@ -129,7 +129,7 @@
     <!-- Cleaning toggles (mirrors the live workbench's options strip) -->
     <section class="options-bar" aria-label="Quick Fix options">
       <label class="option-toggle"><input type="checkbox" id="opt-strip-wrappers" checked> Strip ChatGPT/Claude intros &amp; sign-offs</label>
-      <label class="option-toggle"><input type="checkbox" id="opt-emdash" checked> Fix AI em-dashes (—)</label>
+      <label class="option-toggle"><input type="checkbox" id="opt-emdash" checked> Fix AI em-dashes</label>
       <label class="option-toggle"><input type="checkbox" id="opt-contractions" checked> Natural contractions (don't, it's)</label>
       <label class="option-toggle"><input type="checkbox" id="opt-protect-citations" checked> Protect citations, LaTeX &amp; domain terms</label>
       <label class="option-toggle option-auto"><input type="checkbox" id="opt-auto"> Auto-humanise as you type</label>
@@ -212,8 +212,8 @@
       </div>
       <div class="modal-body">
         <div class="setting-group">
-          <h3>Deep Rewrite — API Configuration</h3>
-          <p class="setting-desc">Provide your own API key for AI-powered deep rewriting. Your key is stored locally in your browser only — never sent to our servers.</p>
+          <h3>Deep Rewrite: API Configuration</h3>
+          <p class="setting-desc">Provide your own API key for AI-powered deep rewriting. Your key is stored locally in your browser only - never sent to our servers.</p>
           <div class="setting-row">
             <label for="api-provider">Provider</label>
             <select id="api-provider" class="style-select">
@@ -235,9 +235,9 @@
           <div class="setting-row">
             <label for="api-storage-mode">Key Storage</label>
             <select id="api-storage-mode" class="style-select" title="Choose how your API key is stored in the browser">
-              <option value="session" selected>Session Only (sessionStorage — cleared when tab closes)</option>
-              <option value="memory">Memory Only (RAM — cleared on page reload)</option>
-              <option value="local">Persistent (localStorage — saved across restarts)</option>
+              <option value="session" selected>Session Only (sessionStorage - cleared when tab closes)</option>
+              <option value="memory">Memory Only (RAM - cleared on page reload)</option>
+              <option value="local">Persistent (localStorage - saved across restarts)</option>
             </select>
           </div>
           <button id="btn-save-settings" class="btn btn-primary">Save Settings</button>
@@ -278,7 +278,7 @@
   </div>
 
   <footer class="app-footer">
-    <p>Humaniser — Your text, your voice. No data leaves your browser (except optional Deep Rewrite API calls).</p>
+    <p>Humaniser - Your text, your voice. No data leaves your browser (except optional Deep Rewrite API calls).</p>
   </footer>
 
   <!-- Scripts (ES modules) -->

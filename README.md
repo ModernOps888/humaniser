@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ModernOps888/humaniser/releases/tag/v2.6.2"><img src="https://img.shields.io/badge/release-v2.6.2-10b981" alt="Release v2.6.2" /></a>
+  <a href="https://github.com/ModernOps888/humaniser/releases/tag/v2.6.3"><img src="https://img.shields.io/badge/release-v2.6.3-10b981" alt="Release v2.6.3" /></a>
   <img src="https://img.shields.io/badge/tests-43_passed-brightgreen" alt="Tests Passed" />
   <img src="https://img.shields.io/badge/dependencies-zero-brightgreen" alt="Zero Dependencies" />
   <img src="https://img.shields.io/badge/voice_modes-6-00f0ff" alt="6 Voice Modes" />
@@ -54,7 +54,7 @@ Paste any text and Humaniser highlights the AI-style patterns it finds, gives th
 
 Synced with the live workbench. Stages run in this order:
 
-1. **Watermark cleaner**: strips invisible zero-width characters (U+200B, U+200C, U+200D, U+FEFF, U+2060, U+00AD), converts non-breaking and narrow spaces (U+00A0, U+2009, U+202F) into regular spaces, and normalizes curly quotes into straight quotes.
+1. **Watermark cleaner**: strips invisible zero-width characters, soft hyphens, Trojan bidi overrides, Unicode Tag characters, and variation-selector watermarks (U+00AD, U+061C, U+200B..U+200F, U+202A..U+202E, U+2060..U+2064, U+2066..U+2069, U+FE00..U+FE0E, U+FEFF, U+E0000..U+E007F, U+E0100..U+E01EF), converts non-breaking and narrow spaces (U+00A0, U+2009, U+202F) into regular spaces, and normalizes curly quotes into straight quotes.
 2. **Code, LaTeX, HTML, CLI, Citation & Non-English shield**: fenced code blocks, inline `code`, LaTeX math, HTML/JSX tags, URLs, DOIs, arXiv IDs, CLI flags, file paths, APA/IEEE citations, 48 semantic collocation shield patterns, and non-English sentences are swapped for placeholders and restored byte-for-byte at the end (`protectBlocks()` / `restoreBlocks()`).
 3. **Chat-wrapper stripper** (toggle): removes *"Certainly! Here is...:"* preambles and *"Let me know if you'd like..."* sign-offs; in Chat, Casual, and Email modes it also cleans `- **Point:** text` bullets without injecting em-dashes when em-dash normalization is enabled.
 4. **Template rewrites**: *"It's not just about X, it's about Y"*, *"Not only does/do S verb O, but it also..."*, *"Whether it's X or Y"*, *"Whether you're a X or a Y"*.
@@ -144,6 +144,14 @@ python -m http.server 3000 --bind 127.0.0.1   # or: npm start
 ```
 
 Then open [http://127.0.0.1:3000](http://127.0.0.1:3000). There is no build step and no `npm install`: it is pure HTML, CSS, and ES modules. (ES modules need a local HTTP server; opening `index.html` directly via `file://` won't load module imports.)
+
+---
+
+## What's New in v2.6.3 (Unicode Tag/Bidi Watermark Hardening & Bounded Local History)
+
+- **Extended Stage 1 Watermark & Trojan Unicode Cleaner (`js/workbench.js`)**: Expanded `transformHumaniser()` Stage 1 to strip Unicode Tag steganographic watermarks (`U+E0000..U+E007F`), Trojan Source bidi overrides/isolates (`U+061C`, `U+200E..U+200F`, `U+202A..U+202E`, `U+2066..U+2069`), invisible math operators (`U+2061..U+2064`), and variation-selector smuggling (`U+FE00..U+FE0E`, `U+E0100..U+E01EF`) while preserving `U+FE0F` emoji presentation selectors.
+- **Bounded `localStorage` History & Quota Recovery (`js/history.js`)**: Capped per-entry stored history snapshots at `50,000` characters, validated stored JSON schema integrity on read, and added automatic oldest-entry eviction on `QuotaExceededError`.
+- **Clean ASCII UI Metadata (`index.html`, `app.js`, `js/humaniser.js`)**: Removed literal em-dashes across HTML page titles, settings labels, and UI fallback placeholders.
 
 ---
 

@@ -1,54 +1,67 @@
 /**
- * History Manager - Manages humanisation history in localStorage.
+ * History Manager - Manages humanisation history in localStorage with bounded per-entry caps and quota recovery.
  */
 
 const STORAGE_KEY = 'humaniser_history';
 const MAX_ENTRIES = 20;
+const MAX_ENTRY_CHARS = 50_000;
 
-/**
- * @typedef {Object} HistoryEntry
- * @property {string} id
- * @property {number} timestamp
- * @property {string} originalText
- * @property {string} humanisedText
- * @property {number} originalScore
- * @property {number} humanisedScore
- * @property {string} mode
- * @property {string} style
- */
+function capHistoryText(value) {
+  const str = typeof value === 'string' ? value : String(value ?? '');
+  if (str.length <= MAX_ENTRY_CHARS) return str;
+  return str.slice(0, MAX_ENTRY_CHARS);
+}
+
+function isValidEntry(entry) {
+  return (
+    Boolean(entry) &&
+    typeof entry === 'object' &&
+    typeof entry.id === 'string' &&
+    typeof entry.timestamp === 'number' &&
+    Number.isFinite(entry.timestamp) &&
+    typeof entry.originalText === 'string' &&
+    typeof entry.humanisedText === 'string'
+  );
+}
+
+function persistEntriesWithQuotaFallback(entries) {
+  const list = entries.slice(0, MAX_ENTRIES);
+  while (list.length > 0) {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+      return true;
+    } catch {
+      list.pop();
+    }
+  }
+  return false;
+}
 
 /**
  * Saves a new entry to the history in localStorage.
  * @param {Object} data
- * @param {string} data.originalText
- * @param {string} data.humanisedText
- * @param {number} data.originalScore
- * @param {number} data.humanisedScore
- * @param {string} data.mode
- * @param {string} data.style
  */
 export function saveEntry({ originalText, humanisedText, originalScore, humanisedScore, mode, style }) {
   try {
     const entries = getEntries();
-    
+
     const newEntry = {
       id: crypto.randomUUID(),
       timestamp: Date.now(),
-      originalText,
-      humanisedText,
-      originalScore,
-      humanisedScore,
-      mode,
-      style
+      originalText: capHistoryText(originalText),
+      humanisedText: capHistoryText(humanisedText),
+      originalScore: Number(originalScore) || 0,
+      humanisedScore: humanisedScore != null ? Number(humanisedScore) : null,
+      mode: typeof mode === 'string' ? mode : 'Quick Fix',
+      style: typeof style === 'string' ? style : 'chat',
     };
 
     entries.unshift(newEntry);
-
     if (entries.length > MAX_ENTRIES) {
-      entries.pop(); // Remove oldest
+      entries.length = MAX_ENTRIES;
     }
 
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(entries));
+    persistEntriesWithQuotaFallback(entries);
   } catch (e) {
     console.error('Failed to save history entry:', e);
   }
@@ -56,18 +69,16 @@ export function saveEntry({ originalText, humanisedText, originalScore, humanise
 
 /**
  * Retrieves all history entries, sorted newest first.
- * @returns {HistoryEntry[]}
  */
 export function getEntries() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return [];
-    
+
     const entries = JSON.parse(raw);
     if (!Array.isArray(entries)) return [];
-    
-    // Ensure sorted by timestamp descending
-    return entries.sort((a, b) => b.timestamp - a.timestamp);
+
+    return entries.filter(isValidEntry).sort((a, b) => b.timestamp - a.timestamp);
   } catch (e) {
     console.error('Failed to retrieve history entries:', e);
     return [];
@@ -76,13 +87,12 @@ export function getEntries() {
 
 /**
  * Gets a specific entry by its ID.
- * @param {string} id 
- * @returns {HistoryEntry|null}
+ * @param {string} id
  */
 export function getEntryById(id) {
   try {
     const entries = getEntries();
-    return entries.find(entry => entry.id === id) || null;
+    return entries.find((entry) => entry.id === id) || null;
   } catch (e) {
     console.error(`Failed to get history entry with id ${id}:`, e);
     return null;
@@ -91,12 +101,12 @@ export function getEntryById(id) {
 
 /**
  * Deletes a specific entry by its ID.
- * @param {string} id 
+ * @param {string} id
  */
 export function deleteEntry(id) {
   try {
     const entries = getEntries();
-    const filtered = entries.filter(entry => entry.id !== id);
+    const filtered = entries.filter((entry) => entry.id !== id);
     localStorage.setItem(STORAGE_KEY, JSON.stringify(filtered));
   } catch (e) {
     console.error(`Failed to delete history entry with id ${id}:`, e);
